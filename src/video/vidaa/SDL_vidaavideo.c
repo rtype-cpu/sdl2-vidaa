@@ -89,6 +89,32 @@ static struct {
     int admin, changed, w, h, started;
 } scr;
 
+/* The picture is drawn straight into the layer's surface, so the last frame would stay on the TV's
+ * screen after the program has gone. Leave an empty, see-through picture instead. Called while the GPU
+ * context still exists. */
+static void blank_picture(void)
+{
+    if (egl.display) {
+        if (egl.context && egl.surface && egl.lib && egl.MakeCurrent(egl.display, egl.surface, egl.surface, egl.context)) {
+            void (*BindFramebuffer)(unsigned, unsigned), (*ColorMask)(unsigned char, unsigned char, unsigned char, unsigned char);
+            void (*ClearColor)(float, float, float, float), (*Clear)(unsigned), (*Disable)(unsigned);
+            *(void **)&BindFramebuffer = dlsym(egl.lib, "glBindFramebuffer");
+            *(void **)&ColorMask = dlsym(egl.lib, "glColorMask");
+            *(void **)&ClearColor = dlsym(egl.lib, "glClearColor");
+            *(void **)&Clear = dlsym(egl.lib, "glClear");
+            *(void **)&Disable = dlsym(egl.lib, "glDisable");
+            if (BindFramebuffer && ColorMask && ClearColor && Clear && Disable) {
+                BindFramebuffer(0x8D40 /* GL_FRAMEBUFFER */, 0);
+                Disable(0x0C11 /* GL_SCISSOR_TEST */);
+                ColorMask(1, 1, 1, 1);
+                ClearColor(0, 0, 0, 0);
+                Clear(0x4000 /* GL_COLOR_BUFFER_BIT */);
+                egl.SwapBuffers(egl.display, egl.surface);
+            }
+        }
+    }
+}
+
 static void screen_restore(void)
 {
     static union { DFBDisplayLayerConfig c; char room[1024]; } back;
@@ -96,6 +122,7 @@ static void screen_restore(void)
         return;
     scr.started = 0;
     if (egl.display) {
+        blank_picture();
         egl.MakeCurrent(egl.display, NULL, NULL, NULL);
         if (egl.context) egl.DestroyContext(egl.display, egl.context);
         if (egl.surface) egl.DestroySurface(egl.display, egl.surface);
@@ -362,6 +389,7 @@ static int VIDAA_GL_SwapWindow(_THIS, SDL_Window *window)
 static void VIDAA_GL_DeleteContext(_THIS, SDL_GLContext context)
 {
     if (egl.display && egl.context) {
+        blank_picture();
         egl.MakeCurrent(egl.display, NULL, NULL, NULL);
         egl.DestroyContext(egl.display, egl.context);
         egl.context = NULL;

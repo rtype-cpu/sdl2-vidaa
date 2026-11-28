@@ -130,6 +130,9 @@ ends after the given number of seconds, or on Back or Home on the remote.
 - 60 Hz only: programs draw into the TV's graphics layer, which is refreshed at 60 Hz whatever the
   panel can do. Pacing is by the clock, not by the screen's refresh, so an occasional repeated or
   skipped frame is possible; none was noticed.
+- When a program exits, the driver leaves an empty, see-through picture, so that its last frame does
+  not stay on the screen. A program started over SSH then leaves the screen black until the TV's own
+  interface redraws, which pressing Home on the remote does.
 - One window, full screen. No mouse, no text input, no screen-mode list beyond the layer's size.
 - Only the 8BitDo M30 2.4G has a controller layout added here; other pads depend on SDL's own list.
 - Not for SDL3, and not offered to the SDL project: it depends on one TV's private set-up.

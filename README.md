@@ -38,7 +38,7 @@ Measured with the test program in `test/` on the test TV:
 | 2D renderer | SDL's `opengles2` renderer, 3840x2160 output |
 | Frame rate with vsync asked for | 60.0 frames a second; longest wait between frames 18 and 21 ms in two 30 s runs, one wait of 57 ms in a third run |
 | Sound | 48000 Hz stereo through the TV's shared output, no gaps in 30 s |
-| Game controller | 8BitDo M30 2.4G found by SDL's own Linux joystick code and read as an SDL game controller; every button and direction checked by hand (C and Z arrive as the right and left triggers, Mode as Guide) |
+| Game controller | 8BitDo M30 2.4G found by SDL's own Linux joystick code and read as an SDL game controller; every button and direction checked by hand (C and Z arrive as the right and left triggers, the M30's Mode button as Guide) |
 | Remote control (infrared) | OK and Back arrive as keyboard keys and the TV does not react behind the program; Back five times quickly closed a program that was ignoring everything. Arrows and OK were also used to move through GZDoom's menus. Home is mapped but was not pressed in these tests |
 
 GZDoom 4.14.2 is built on this library and was played on the same TV from a Home-screen tile, with the
@@ -77,7 +77,7 @@ Environment variables:
 | Variable | Effect |
 |---|---|
 | `SDL_VIDAA_MODE=1080` | Leave the graphics layer at 1920x1080 (the TV scales it up). Default is 3840x2160. Filling a 4K layer every frame is slow for 3D programs: GZDoom reached about 52 frames a second at best in 4K and 82 to 118 at 1080. |
-| `SDL_VIDAA_PAD_KEYS=1` | Read the game controller in the video driver and send it as keyboard keys, for programs that only know a keyboard. Mode + Start then asks the program to quit. SDL's joystick code then reports no controllers, so that it does not take the pad away from the driver. Only the M30's buttons are mapped (A Return, B Space, C left Shift, X Q, Y E, Z Tab, shoulders comma and full stop, Start Escape, direction pad arrows). Another controller can be taught: if `/APPS/vidaa-retro/pad.txt` exists (vidaa-retro's `padsetup` program writes it), the controller it names is first turned into the M30's codes. |
+| `SDL_VIDAA_PAD_KEYS=1` | Read the game controller in the video driver and send it as keyboard keys, for programs that only know a keyboard. Select + Start (the M30's Mode button) then asks the program to quit. SDL's joystick code then reports no controllers, so that it does not take the pad away from the driver. Only the M30's buttons are mapped (A Return, B Space, C left Shift, X Q, Y E, Z Tab, shoulders comma and full stop, Start Escape, direction pad arrows). Another controller can be taught: if `/APPS/vidaa-retro/pad.txt` exists (vidaa-retro's `padsetup` program writes it), the controller it names is first turned into the M30's codes. |
 | `SDL_VIDAA_KEEP_ALPHA=1` | Leave the picture's alpha as the program drew it. By default the driver sets alpha to 1 over the whole picture just before presenting, because the TV blends its graphics layer over the video plane and anything drawn with alpha 0 would show black (GZDoom's sky did). |
 | `SDL_VIDAA_STATS=1` | Every 300 frames, print the frame rate, how long presenting takes, the longest wait between two frames and how many waits were over 50 ms. Also prints the code of every key the remote sends. |
 | `SDL_VIDAA_NO_GPU=1` | A test switch: refuse to load the GPU driver, to see how a program behaves on a TV whose GPU cannot be used. |

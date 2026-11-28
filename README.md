@@ -38,7 +38,7 @@ Measured with the test program in `test/` on the test TV:
 | Frame rate with vsync asked for | 60.0 frames a second; longest wait between frames 18 and 21 ms in two 30 s runs, one wait of 57 ms in a third run |
 | Sound | 48000 Hz stereo through the TV's shared output, no gaps in 30 s |
 | Game controller | 8BitDo M30 2.4G found by SDL's own Linux joystick code and read as an SDL game controller; every button and direction checked by hand (C and Z arrive as the right and left triggers, Mode as Guide) |
-| Remote control (infrared) | OK and Back arrive as keyboard keys and the TV does not react behind the program; Back five times quickly closed a program that was ignoring everything. Arrows and Home are mapped but were not pressed in these tests |
+| Remote control (infrared) | OK and Back arrive as keyboard keys and the TV does not react behind the program; Back five times quickly closed a program that was ignoring everything. Arrows and OK were also used to move through GZDoom's menus. Home is mapped but was not pressed in these tests |
 
 GZDoom 4.14.2 is built on this library and was played on the same TV from a Home-screen tile, with the
 pad sent as keyboard keys: picture, sound and controls were confirmed on screen (see

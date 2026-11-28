@@ -38,7 +38,7 @@ Measured with the test program in `test/` on the test TV:
 | Frame rate with vsync asked for | 60.0 frames a second; longest wait between frames 18 and 21 ms in two 30 s runs, one wait of 57 ms in a third run |
 | Sound | 48000 Hz stereo through the TV's shared output, no gaps in 30 s |
 | Game controller | 8BitDo M30 2.4G found by SDL's own Linux joystick code and read as an SDL game controller; every button and direction checked by hand (C and Z arrive as the right and left triggers, Mode as Guide) |
-| Remote control | arrows, OK and Back arrive as keyboard keys; Home asks the program to quit |
+| Remote control (infrared) | OK and Back arrive as keyboard keys and the TV does not react behind the program; Back five times quickly closed a program that was ignoring everything. Arrows and Home are mapped but were not pressed in these tests |
 
 GZDoom 4.14.2 is built on this library and was played on the same TV from a Home-screen tile, with the
 pad sent as keyboard keys: picture, sound and controls were confirmed on screen (see
@@ -59,7 +59,15 @@ pad sent as keyboard keys: picture, sound and controls were confirmed on screen 
 - **Game controllers.** SDL's ordinary Linux joystick code. The patch makes it take each controller
   exclusively while it is open, because the TV's own menus read the same controller and would otherwise
   act on every press behind the program. A game-controller layout for the 8BitDo M30 2.4G is added.
-- **Remote control.** Read by the video driver and sent as keyboard keys.
+- **Remote control.** The TV's remote, over Bluetooth or through the TV's infrared receiver, is taken
+  for the program while it runs and sent to it as keyboard keys, so the TV's own interface does not
+  also act on every press behind it. It is given back when the program exits or crashes.
+- **A way out that does not depend on the program.** Because the remote is taken, a program that hangs
+  would leave the viewer with a remote that does nothing. A watcher thread inside the driver reads the
+  remote: **pressing Back five times within 3 seconds** asks the program to quit, and if it is still
+  there 2 seconds later the driver puts the screen back and ends it. Holding Back for 3 seconds does the
+  same on remotes that report a held button; the test TV's infrared receiver reports a hold as one
+  short press, which is why the five presses exist. Tell your users about it on screen.
 
 ## Settings
 
@@ -70,7 +78,8 @@ Environment variables:
 | `SDL_VIDAA_MODE=1080` | Leave the graphics layer at 1920x1080 (the TV scales it up). Default is 3840x2160. Filling a 4K layer every frame is slow for 3D programs: GZDoom reached about 52 frames a second at best in 4K and 82 to 118 at 1080. |
 | `SDL_VIDAA_PAD_KEYS=1` | Read the game controller in the video driver and send it as keyboard keys, for programs that only know a keyboard. Mode + Start then asks the program to quit. SDL's joystick code then reports no controllers, so that it does not take the pad away from the driver. Only the M30's buttons are mapped (A Return, B Space, C left Shift, X Q, Y E, Z Tab, shoulders comma and full stop, Start Escape, direction pad arrows). |
 | `SDL_VIDAA_KEEP_ALPHA=1` | Leave the picture's alpha as the program drew it. By default the driver sets alpha to 1 over the whole picture just before presenting, because the TV blends its graphics layer over the video plane and anything drawn with alpha 0 would show black (GZDoom's sky did). |
-| `SDL_VIDAA_STATS=1` | Every 300 frames, print the frame rate, how long presenting takes, the longest wait between two frames and how many waits were over 50 ms. |
+| `SDL_VIDAA_STATS=1` | Every 300 frames, print the frame rate, how long presenting takes, the longest wait between two frames and how many waits were over 50 ms. Also prints the code of every key the remote sends. |
+| `SDL_VIDAA_NO_GPU=1` | A test switch: refuse to load the GPU driver, to see how a program behaves on a TV whose GPU cannot be used. |
 
 SDL hint: `SDL_VIDAA_GRAB_CONTROLLERS=0` stops controllers being taken exclusively.
 
@@ -133,11 +142,16 @@ ends after the given number of seconds, or on Back or Home on the remote.
 - When a program exits, the driver leaves an empty, see-through picture, so that its last frame does
   not stay on the screen. A program started over SSH then leaves the screen black until the TV's own
   interface redraws, which pressing Home on the remote does.
+- **OpenGL ES only: there is no drawing without the GPU.** `SDL_GetWindowSurface` and SDL's software
+  renderer do not work. A version that copied pixels into the layer from the processor was tried: the
+  layer's memory is protected on the test TV, and the first touch gave a kernel panic ("MIUP hit") and
+  a restart. SDL's ordinary 2D renderer is fine, because it draws through OpenGL ES by itself.
 - One window, full screen. No mouse, no text input, no screen-mode list beyond the layer's size.
 - Only the 8BitDo M30 2.4G has a controller layout added here; other pads depend on SDL's own list.
 - Not for SDL3, and not offered to the SDL project: it depends on one TV's private set-up.
 - In the screen driver, never call DirectFB's `TestConfiguration`, never take the layer exclusively at
-  3840x2160, and never ask for a buffer mode: each froze the picture or panicked the kernel.
+  3840x2160, never ask for a buffer mode, and never lock the layer's surface to write pixels into it:
+  each froze the picture or panicked the kernel.
 
 ## Licence
 

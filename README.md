@@ -1,0 +1,137 @@
+# sdl2-vidaa
+
+SDL2 for Hisense VIDAA televisions: a screen driver and a sound driver for
+[SDL 2.32.8](https://github.com/libsdl-org/SDL), plus a small patch that registers them. With it, an
+ordinary SDL2 program (2D renderer or OpenGL ES, sound, remote control, game controller) can be built
+on a PC and run full screen on the TV.
+
+It was written to get GZDoom running on one TV, and is the SDL part of
+[vidaa-retro](https://github.com/rtype-cpu/vidaa-retro).
+
+> **Tested on one television only.** A Hisense 100U7 series (sold in Australia as 100U7SAU), VIDAA
+> firmware V02.09.50U.Q0311, MediaTek chip, Mali-G57. The TV must already be rooted, which this project
+> does not do; on the test TV that was done with [alvidaa](https://github.com/carteakey/alvidaa).
+> Some mistakes in screen handling on this TV freeze the picture or panic the kernel until it is
+> restarted. Use at your own risk.
+
+## Thanks
+
+- **[SDL](https://www.libsdl.org/)** by Sam Lantinga and the SDL contributors (zlib licence). Everything
+  here is a small addition to their library.
+- **[alvidaa](https://github.com/carteakey/alvidaa)** by carteakey, which gave root access to the TV in
+  the first place.
+- **[DirectFB](https://github.com/deniskropp/DirectFB)** by Denis Oliver Kropp and contributors
+  (LGPL 2.1): the TV's graphics layer is DirectFB 1.4, and a few of its headers are in
+  `directfb-headers/` so that the driver can be built.
+- **[Zig](https://ziglang.org/)**, used as the cross compiler.
+
+## What works
+
+Measured with the test program in `test/` on the test TV:
+
+| | |
+|---|---|
+| Drivers picked by SDL on its own | video `vidaa`, audio `vidaa` |
+| 2D renderer | SDL's `opengles2` renderer, 3840x2160 output |
+| Frame rate with vsync asked for | 60.0 frames a second; longest wait between frames 18 and 21 ms in two 30 s runs, one wait of 57 ms in a third run |
+| Sound | 48000 Hz stereo through the TV's shared output, no gaps in 30 s |
+| Game controller | 8BitDo M30 2.4G found by SDL's own Linux joystick code and read as an SDL game controller; every button and direction checked by hand (C and Z arrive as the right and left triggers, Mode as Guide) |
+| Remote control | arrows, OK and Back arrive as keyboard keys; Home asks the program to quit |
+
+GZDoom 4.14.2 is built on this library and runs on the same TV (see vidaa-retro).
+
+## How it works
+
+- **Screen.** The driver takes DirectFB layer 1, switches it to 3840x2160 (or leaves it at 1920x1080),
+  and gives EGL from the TV's `libmali.so` the layer's own surface to draw into. There is one
+  full-screen window; OpenGL ES 2 and 3 contexts work. The layer is put back to 1920x1080 when the
+  video subsystem shuts down, at `exit()`, and on a crash signal.
+- **Frame pacing.** Presenting a frame does not wait for the screen on this TV. With a swap interval of
+  1 (`SDL_RENDERER_PRESENTVSYNC` or `SDL_GL_SetSwapInterval(1)`) the driver paces frames itself by the
+  clock to 60 a second, the rate the TV refreshes its graphics layer at. With a swap interval of 0
+  nothing is held back.
+- **Sound.** ALSA, with `libasound.so.2` loaded at run time, so no ALSA headers are needed to build.
+  The TV's shared output `tvavs` is used, so the TV's own sounds keep working.
+- **Game controllers.** SDL's ordinary Linux joystick code. The patch makes it take each controller
+  exclusively while it is open, because the TV's own menus read the same controller and would otherwise
+  act on every press behind the program. A game-controller layout for the 8BitDo M30 2.4G is added.
+- **Remote control.** Read by the video driver and sent as keyboard keys.
+
+## Settings
+
+Environment variables:
+
+| Variable | Effect |
+|---|---|
+| `SDL_VIDAA_MODE=1080` | Leave the graphics layer at 1920x1080 (the TV scales it up). Default is 3840x2160. Filling a 4K layer every frame is slow for 3D programs: GZDoom reached about 52 frames a second at best in 4K and 82 to 118 at 1080. |
+| `SDL_VIDAA_PAD_KEYS=1` | Read the game controller in the video driver and send it as keyboard keys, for programs that only know a keyboard. Mode + Start then asks the program to quit. Only the M30's buttons are mapped (A Return, B Space, C left Shift, X Q, Y E, Z Tab, shoulders comma and full stop, Start Escape, direction pad arrows). |
+| `SDL_VIDAA_STATS=1` | Print the frame rate and the longest wait between frames every 300 frames. |
+
+SDL hint: `SDL_VIDAA_GRAB_CONTROLLERS=0` stops controllers being taken exclusively.
+
+## Building
+
+On a PC (Windows was used; the script also writes Unix wrappers, which are untested):
+
+```sh
+git clone --depth 1 --branch release-2.32.8 https://github.com/libsdl-org/SDL.git
+python build.py --sdl SDL --zig <path to zig>
+```
+
+`build.py` copies `src/` into the SDL tree, applies `patch/sdl-2.32.8-vidaa.patch`, builds a static
+SDL2 with CMake and Ninja for 32-bit ARM hard float with glibc 2.31 (what the TV's programs use), and
+installs it into `prefix/`. It then builds `vidaa_test`. Needs Python 3, Zig (0.17.1 was used), CMake,
+Ninja and git.
+
+To build your own program against it:
+
+```sh
+zig cc -target arm-linux-gnueabihf.2.31 -mcpu=cortex_a73 -O2 -D_REENTRANT -Iprefix/include/SDL2 \
+    yourprogram.c prefix/lib/libSDL2.a -o yourprogram -lm -ldl -lpthread -lrt
+```
+
+`prebuilt/` has the library, its headers and the test program as built for the test TV.
+
+## Running on the TV
+
+Programs only run from under `/APPS` (SELinux is enforcing), and need the TV's library path, which can
+be taken from a running system program:
+
+```sh
+pid=$(grep -l "^SystemUI" /proc/[0-9]*/comm | head -1 | sed 's#/proc/##; s#/comm##')
+export LD_LIBRARY_PATH=$(sed 's/\x00/\n/g' /proc/$pid/environ | grep '^LD_LIBRARY_PATH=' | sed 's/^[^=]*=//')
+cd /APPS/sdltest && ./vidaa_test 30
+```
+
+`vidaa_test` shows a bar sweeping across the screen once a second and squares for the controller's
+buttons, plays a tone and then a tick every second, and writes what it found to `vidaa-test.log`. It
+ends after the given number of seconds, or on Back or Home on the remote.
+
+## Files
+
+| | |
+|---|---|
+| `src/video/vidaa/SDL_vidaavideo.c` | The screen driver, with the remote control and the pad-as-keys option |
+| `src/audio/vidaa/SDL_vidaaaudio.c` | The sound driver |
+| `patch/sdl-2.32.8-vidaa.patch` | Registers both drivers in SDL (`-DSDL_VIDAA=ON`), takes controllers exclusively, adds the M30 layout |
+| `directfb-headers/` | The DirectFB 1.4.2 headers the screen driver needs (LGPL 2.1, see the folder) |
+| `build.py` | Builds everything |
+| `test/vidaa_test.c` | The test program |
+| `prebuilt/` | Built library, headers and test program |
+
+## Known limits
+
+- One TV, one firmware version. Nothing here has been tried on any other model.
+- 60 Hz only: programs draw into the TV's graphics layer, which is refreshed at 60 Hz whatever the
+  panel can do. Pacing is by the clock, not by the screen's refresh, so an occasional repeated or
+  skipped frame is possible; none was noticed.
+- One window, full screen. No mouse, no text input, no screen-mode list beyond the layer's size.
+- Only the 8BitDo M30 2.4G has a controller layout added here; other pads depend on SDL's own list.
+- Not for SDL3, and not offered to the SDL project: it depends on one TV's private set-up.
+- In the screen driver, never call DirectFB's `TestConfiguration`, never take the layer exclusively at
+  3840x2160, and never ask for a buffer mode: each froze the picture or panicked the kernel.
+
+## Licence
+
+The drivers, patch, build script and test program are under the zlib licence, the same as SDL: see
+`LICENSE`. The headers in `directfb-headers/` are DirectFB's, under the LGPL 2.1.

@@ -1,0 +1,4 @@
+build/
+prefix/
+/vidaa_test
+__pycache__/

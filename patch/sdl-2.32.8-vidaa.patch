@@ -1,0 +1,145 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d65157f..3fba291 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -489,6 +489,7 @@ set_option(SDL_METAL               "Enable Metal support" ${APPLE})
+ set_option(SDL_KMSDRM              "Use KMS DRM video driver" ${UNIX_SYS})
+ dep_option(SDL_KMSDRM_SHARED       "Dynamically load KMS DRM support" ON "SDL_KMSDRM" OFF)
+ set_option(SDL_OFFSCREEN           "Use offscreen video driver" ON)
++set_option(SDL_VIDAA               "Use the Hisense VIDAA TV video and audio drivers" OFF)
+ option_string(SDL_BACKGROUNDING_SIGNAL "number to use for magic backgrounding signal or 'OFF'" OFF)
+ option_string(SDL_FOREGROUNDING_SIGNAL "number to use for magic foregrounding signal or 'OFF'" OFF)
+ set_option(SDL_HIDAPI              "Enable the HIDAPI subsystem" ON)
+@@ -1214,6 +1215,12 @@ if(SDL_AUDIO)
+     set(HAVE_DISKAUDIO TRUE)
+     set(HAVE_SDL_AUDIO TRUE)
+   endif()
++  if(SDL_VIDAA)
++    set(SDL_AUDIO_DRIVER_VIDAA 1)
++    file(GLOB VIDAAAUDIO_SOURCES ${SDL2_SOURCE_DIR}/src/audio/vidaa/*.c)
++    list(APPEND SOURCE_FILES ${VIDAAAUDIO_SOURCES})
++    set(HAVE_SDL_AUDIO TRUE)
++  endif()
+ endif()
+ 
+ if(UNIX OR APPLE)
+@@ -1256,6 +1263,12 @@ if(SDL_VIDEO)
+     set(HAVE_OFFSCREEN TRUE)
+     set(HAVE_SDL_VIDEO TRUE)
+   endif()
++  if(SDL_VIDAA)
++    set(SDL_VIDEO_DRIVER_VIDAA 1)
++    file(GLOB VIDEO_VIDAA_SOURCES ${SDL2_SOURCE_DIR}/src/video/vidaa/*.c)
++    list(APPEND SOURCE_FILES ${VIDEO_VIDAA_SOURCES})
++    set(HAVE_SDL_VIDEO TRUE)
++  endif()
+ endif()
+ 
+ # Platform-specific options and settings
+diff --git a/include/SDL_config.h.cmake b/include/SDL_config.h.cmake
+index ef014e7..6b8c7c5 100644
+--- a/include/SDL_config.h.cmake
++++ b/include/SDL_config.h.cmake
+@@ -301,6 +301,7 @@
+ #cmakedefine SDL_AUDIO_DRIVER_DISK @SDL_AUDIO_DRIVER_DISK@
+ #cmakedefine SDL_AUDIO_DRIVER_DSOUND @SDL_AUDIO_DRIVER_DSOUND@
+ #cmakedefine SDL_AUDIO_DRIVER_DUMMY @SDL_AUDIO_DRIVER_DUMMY@
++#cmakedefine SDL_AUDIO_DRIVER_VIDAA @SDL_AUDIO_DRIVER_VIDAA@
+ #cmakedefine SDL_AUDIO_DRIVER_EMSCRIPTEN @SDL_AUDIO_DRIVER_EMSCRIPTEN@
+ #cmakedefine SDL_AUDIO_DRIVER_ESD @SDL_AUDIO_DRIVER_ESD@
+ #cmakedefine SDL_AUDIO_DRIVER_ESD_DYNAMIC @SDL_AUDIO_DRIVER_ESD_DYNAMIC@
+@@ -412,6 +413,7 @@
+ #cmakedefine SDL_VIDEO_DRIVER_DIRECTFB_DYNAMIC @SDL_VIDEO_DRIVER_DIRECTFB_DYNAMIC@
+ #cmakedefine SDL_VIDEO_DRIVER_DUMMY @SDL_VIDEO_DRIVER_DUMMY@
+ #cmakedefine SDL_VIDEO_DRIVER_OFFSCREEN @SDL_VIDEO_DRIVER_OFFSCREEN@
++#cmakedefine SDL_VIDEO_DRIVER_VIDAA @SDL_VIDEO_DRIVER_VIDAA@
+ #cmakedefine SDL_VIDEO_DRIVER_WINDOWS @SDL_VIDEO_DRIVER_WINDOWS@
+ #cmakedefine SDL_VIDEO_DRIVER_WINRT @SDL_VIDEO_DRIVER_WINRT@
+ #cmakedefine SDL_VIDEO_DRIVER_WAYLAND @SDL_VIDEO_DRIVER_WAYLAND@
+diff --git a/src/audio/SDL_audio.c b/src/audio/SDL_audio.c
+index 1ab847a..4033657 100644
+--- a/src/audio/SDL_audio.c
++++ b/src/audio/SDL_audio.c
+@@ -42,6 +42,9 @@ static SDL_AudioDevice *open_devices[16];
+ 
+ /* Available audio drivers */
+ static const AudioBootStrap *const bootstrap[] = {
++#ifdef SDL_AUDIO_DRIVER_VIDAA
++    &VIDAAAUDIO_bootstrap,
++#endif
+ #ifdef SDL_AUDIO_DRIVER_PULSEAUDIO
+     &PULSEAUDIO_bootstrap,
+ #endif
+diff --git a/src/audio/SDL_sysaudio.h b/src/audio/SDL_sysaudio.h
+index 6e8de52..a29a26b 100644
+--- a/src/audio/SDL_sysaudio.h
++++ b/src/audio/SDL_sysaudio.h
+@@ -199,6 +199,7 @@ extern AudioBootStrap HAIKUAUDIO_bootstrap;
+ extern AudioBootStrap COREAUDIO_bootstrap;
+ extern AudioBootStrap DISKAUDIO_bootstrap;
+ extern AudioBootStrap DUMMYAUDIO_bootstrap;
++extern AudioBootStrap VIDAAAUDIO_bootstrap;
+ extern AudioBootStrap FUSIONSOUND_bootstrap;
+ extern AudioBootStrap aaudio_bootstrap;
+ extern AudioBootStrap openslES_bootstrap;
+diff --git a/src/joystick/SDL_gamecontrollerdb.h b/src/joystick/SDL_gamecontrollerdb.h
+index 1366fb2..ae662b2 100644
+--- a/src/joystick/SDL_gamecontrollerdb.h
++++ b/src/joystick/SDL_gamecontrollerdb.h
+@@ -526,6 +526,11 @@ static const char *s_ControllerMappings[] = {
+     "03000000830500006020000000000000,iBuffalo USB 2-axis 8-button Gamepad,a:b1,b:b0,back:b6,leftshoulder:b4,leftx:a0,lefty:a1,rightshoulder:b5,start:b7,x:b3,y:b2,",
+ #endif
+ #if defined(SDL_JOYSTICK_LINUX) || defined(__OpenBSD__)
++#ifdef SDL_VIDEO_DRIVER_VIDAA
++    /* 8BitDo M30 2.4G through its Genesis Mini receiver ("6B controller"): six face buttons.
++     * C and Z are given as the right and left triggers. */
++    "03000000a30c00002400000011010000,8BitDo M30 2.4G,a:b2,b:b1,x:b3,y:b0,lefttrigger:b4,righttrigger:b5,leftshoulder:b6,rightshoulder:b7,guide:b8,start:b9,dpleft:-a0,dpright:+a0,dpup:-a1,dpdown:+a1,",
++#endif
+     "03000000c82d00000090000011010000,8BitDo FC30 Pro,a:b0,b:b1,back:b10,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,leftshoulder:b6,leftstick:b13,lefttrigger:a4,leftx:a0,lefty:a1,rightshoulder:b7,rightstick:b14,righttrigger:a5,rightx:a2,righty:a3,start:b11,x:b3,y:b4,hint:SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,",
+     "03000000c82d00000090000011010000,8BitDo FC30 Pro,a:b1,b:b0,back:b10,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,leftshoulder:b6,leftstick:b13,lefttrigger:a4,leftx:a0,lefty:a1,rightshoulder:b7,rightstick:b14,righttrigger:a5,rightx:a2,righty:a3,start:b11,x:b4,y:b3,hint:!SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,",
+     "05000000c82d00001038000000010000,8BitDo FC30 Pro,a:b0,b:b1,back:b10,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,leftshoulder:b6,leftstick:b13,lefttrigger:a5,leftx:a0,lefty:a1,rightshoulder:b7,rightstick:b14,righttrigger:a4,rightx:a2,righty:a3,start:b11,x:b3,y:b4,hint:SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,",
+diff --git a/src/joystick/linux/SDL_sysjoystick.c b/src/joystick/linux/SDL_sysjoystick.c
+index 889d87c..0085f9b 100644
+--- a/src/joystick/linux/SDL_sysjoystick.c
++++ b/src/joystick/linux/SDL_sysjoystick.c
+@@ -1543,6 +1543,14 @@ static int PrepareJoystickHwdata(SDL_Joystick *joystick, SDL_joylist_item *item,
+         if (fd < 0) {
+             return SDL_SetError("Unable to open %s", item->path);
+         }
++#ifdef SDL_VIDEO_DRIVER_VIDAA
++        /* On a VIDAA TV the system's own menus read the same controllers and would act on every
++         * press underneath the program. Take the device for ourselves while it is open (it is given
++         * back when the joystick is closed). SDL_VIDAA_GRAB_CONTROLLERS=0 turns this off. */
++        if (SDL_GetHintBoolean("SDL_VIDAA_GRAB_CONTROLLERS", SDL_TRUE)) {
++            ioctl(fd, EVIOCGRAB, 1);
++        }
++#endif
+         /* If opening sensor fail, continue with buttons and axes only */
+         if (item_sensor) {
+             fd_sensor = open(item_sensor->path, O_RDONLY | O_CLOEXEC, 0);
+diff --git a/src/video/SDL_sysvideo.h b/src/video/SDL_sysvideo.h
+index faf598b..8001e2c 100644
+--- a/src/video/SDL_sysvideo.h
++++ b/src/video/SDL_sysvideo.h
+@@ -481,6 +481,7 @@ extern VideoBootStrap VIVANTE_bootstrap;
+ extern VideoBootStrap Emscripten_bootstrap;
+ extern VideoBootStrap QNX_bootstrap;
+ extern VideoBootStrap OFFSCREEN_bootstrap;
++extern VideoBootStrap VIDAA_bootstrap;
+ extern VideoBootStrap NGAGE_bootstrap;
+ extern VideoBootStrap OS2DIVE_bootstrap;
+ extern VideoBootStrap OS2VMAN_bootstrap;
+diff --git a/src/video/SDL_video.c b/src/video/SDL_video.c
+index 2f6c631..c540053 100644
+--- a/src/video/SDL_video.c
++++ b/src/video/SDL_video.c
+@@ -72,6 +72,9 @@
+ 
+ /* Available video drivers */
+ static VideoBootStrap *bootstrap[] = {
++#ifdef SDL_VIDEO_DRIVER_VIDAA
++    &VIDAA_bootstrap,
++#endif
+ #ifdef SDL_VIDEO_DRIVER_COCOA
+     &COCOA_bootstrap,
+ #endif

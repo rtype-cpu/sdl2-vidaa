@@ -1,0 +1,547 @@
+/* SDL2 video driver for Hisense VIDAA televisions ("vidaa").
+ *
+ *  - Screen: DirectFB layer 1 under administrative control, switched to 3840x2160 (or left at
+ *    1920x1080 with SDL_VIDAA_MODE=1080), and the GPU draws straight into the layer's own surface
+ *    through EGL from libmali.so. One full-screen window, OpenGL ES 2 or 3. The layer is put back when
+ *    the video subsystem shuts down, at exit(), and on a crash signal.
+ *  - Remote control: the TV's Bluetooth remote arrives as keyboard keys (arrows, Return, Escape; the
+ *    Home key asks the program to quit).
+ *  - Game controllers are SDL joysticks and game controllers as usual (SDL's Linux joystick code). With
+ *    SDL_VIDAA_PAD_KEYS=1 a pad is read here instead and sent as keyboard keys, for programs that are
+ *    only set up for a keyboard; Mode + Start then asks the program to quit.
+ *  - Presenting does not wait for the screen on this TV, so with a swap interval of 1 the driver paces
+ *    frames itself to 60 a second (the rate the TV refreshes its graphics layer at).
+ *  - SDL_VIDAA_STATS=1 prints the frame rate and the longest wait between frames every 300 frames.
+ *
+ * Worked out on one TV (100U7 series, MediaTek, Mali-G57). Never call DirectFB's TestConfiguration,
+ * take the layer exclusively at 3840x2160, or ask for a buffer mode there: each froze the picture or
+ * panicked the kernel on the test TV.
+ *
+ * This file is offered under the same zlib licence as SDL.
+ */
+#include "../../SDL_internal.h"
+
+#ifdef SDL_VIDEO_DRIVER_VIDAA
+
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <linux/input.h>
+#include <directfb.h>
+
+#include "SDL_video.h"
+#include "SDL_timer.h"
+#include "../SDL_sysvideo.h"
+#include "../../events/SDL_events_c.h"
+#include "../../events/SDL_keyboard_c.h"
+
+static int pad_keys, stats_on;                /* SDL_VIDAA_PAD_KEYS, SDL_VIDAA_STATS */
+
+#define SAY(...) do { fprintf(stderr, "sdl-vidaa: " __VA_ARGS__); fputc('\n', stderr); } while (0)
+
+/* ---------- EGL, by hand: the TV has no EGL headers or import library ---------- */
+#define E_SURFACE_TYPE 0x3033
+#define E_WINDOW_BIT 0x0004
+#define E_RENDERABLE_TYPE 0x3040
+#define E_ES2_BIT 0x0004
+#define E_ES3_BIT 0x0040
+#define E_RED_SIZE 0x3024
+#define E_GREEN_SIZE 0x3023
+#define E_BLUE_SIZE 0x3022
+#define E_ALPHA_SIZE 0x3021
+#define E_DEPTH_SIZE 0x3025
+#define E_STENCIL_SIZE 0x3026
+#define E_NONE 0x3038
+#define E_CONTEXT_CLIENT_VERSION 0x3098
+#define E_OPENGL_ES_API 0x30A0
+
+static struct {
+    void *lib;
+    void *(*GetDisplay)(void *);
+    unsigned (*Initialize)(void *, int *, int *);
+    unsigned (*BindAPI)(unsigned);
+    unsigned (*ChooseConfig)(void *, const int *, void **, int, int *);
+    void *(*CreateWindowSurface)(void *, void *, void *, const int *);
+    void *(*CreateContext)(void *, void *, void *, const int *);
+    unsigned (*MakeCurrent)(void *, void *, void *, void *);
+    unsigned (*SwapBuffers)(void *, void *);
+    unsigned (*SwapInterval)(void *, int);
+    int (*GetError)(void);
+    unsigned (*DestroyContext)(void *, void *);
+    unsigned (*DestroySurface)(void *, void *);
+    unsigned (*Terminate)(void *);
+    void *(*GetProcAddress)(const char *);
+    void *display, *surface, *context;
+    int interval;
+} egl;
+
+/* ---------- the screen ---------- */
+static struct {
+    IDirectFB *dfb;
+    IDirectFBDisplayLayer *layer;
+    IDirectFBSurface *surface;
+    int admin, changed, w, h, started;
+} scr;
+
+static void screen_restore(void)
+{
+    static union { DFBDisplayLayerConfig c; char room[1024]; } back;
+    if (!scr.started)
+        return;
+    scr.started = 0;
+    if (egl.display) {
+        egl.MakeCurrent(egl.display, NULL, NULL, NULL);
+        if (egl.context) egl.DestroyContext(egl.display, egl.context);
+        if (egl.surface) egl.DestroySurface(egl.display, egl.surface);
+        egl.Terminate(egl.display);
+        egl.display = egl.surface = egl.context = NULL;
+    }
+    if (scr.surface) { scr.surface->Release(scr.surface); scr.surface = NULL; }
+    if (scr.layer && scr.changed) {
+        memset(&back, 0, sizeof(back));
+        back.c.flags = DLCONF_WIDTH | DLCONF_HEIGHT;
+        back.c.width = 1920;
+        back.c.height = 1080;
+        SAY("layer put back to 1920x1080: result %d", (int)scr.layer->SetConfiguration(scr.layer, &back.c));
+        scr.changed = 0;
+    }
+    if (scr.layer && scr.admin) { scr.layer->SetCooperativeLevel(scr.layer, DLSCL_SHARED); scr.admin = 0; }
+    if (scr.layer) { scr.layer->Release(scr.layer); scr.layer = NULL; }
+    if (scr.dfb) { scr.dfb->Release(scr.dfb); scr.dfb = NULL; }
+}
+
+static void on_crash(int sig)
+{
+    signal(sig, SIG_DFL);
+    SAY("signal %d: putting the screen back", sig);
+    screen_restore();
+    raise(sig);
+}
+
+static int screen_start(void)
+{
+    static union { DFBDisplayLayerConfig c; char room[1024]; } now_box, ask, got;
+    DFBResult (*init)(int *, char **[]);
+    DFBResult (*create)(IDirectFB **);
+    DFBResult r;
+    void *lib;
+    const char *mode = getenv("SDL_VIDAA_MODE");
+    int want_4k = !(mode && !strncmp(mode, "1080", 4));
+
+    if (scr.started)
+        return 1;
+    lib = dlopen("libdirectfb-1.4.so.0", RTLD_NOW | RTLD_GLOBAL);
+    if (!lib) { SAY("cannot load the graphics library: %s", dlerror()); return 0; }
+    init = (DFBResult (*)(int *, char **[]))dlsym(lib, "DirectFBInit");
+    create = (DFBResult (*)(IDirectFB **))dlsym(lib, "DirectFBCreate");
+    if (!init || !create) { SAY("DirectFB functions missing"); return 0; }
+    if (init(NULL, NULL) != DFB_OK || create(&scr.dfb) != DFB_OK || !scr.dfb) { SAY("DirectFB did not start"); return 0; }
+    scr.started = 1;
+    atexit(screen_restore);
+    signal(SIGSEGV, on_crash); signal(SIGBUS, on_crash); signal(SIGABRT, on_crash);
+    signal(SIGFPE, on_crash); signal(SIGILL, on_crash);
+    if (scr.dfb->GetDisplayLayer(scr.dfb, 1, &scr.layer) != DFB_OK) { SAY("no layer 1"); goto fail; }
+    memset(&now_box, 0, sizeof(now_box));
+    scr.layer->GetConfiguration(scr.layer, &now_box.c);
+    r = scr.layer->SetCooperativeLevel(scr.layer, DLSCL_ADMINISTRATIVE);
+    if (r != DFB_OK) { SAY("layer control refused (%d)", (int)r); goto fail; }
+    scr.admin = 1;
+    scr.w = now_box.c.width;
+    scr.h = now_box.c.height;
+    if (want_4k && now_box.c.width == 1920 && now_box.c.height == 1080) {
+        memset(&ask, 0, sizeof(ask));
+        ask.c.flags = DLCONF_WIDTH | DLCONF_HEIGHT;
+        ask.c.width = 3840;
+        ask.c.height = 2160;
+        r = scr.layer->SetConfiguration(scr.layer, &ask.c);
+        scr.changed = 1;
+        memset(&got, 0, sizeof(got));
+        scr.layer->GetConfiguration(scr.layer, &got.c);
+        if (r != DFB_OK || got.c.width != 3840 || got.c.height != 2160) { SAY("4K layer refused (%d)", (int)r); goto fail; }
+        scr.w = 3840;
+        scr.h = 2160;
+    }
+    if (scr.layer->GetSurface(scr.layer, &scr.surface) != DFB_OK || !scr.surface) { SAY("no layer surface"); goto fail; }
+    SAY("screen: layer is %dx%d", scr.w, scr.h);
+    return 1;
+fail:
+    screen_restore();
+    return 0;
+}
+
+/* ---------- OpenGL ES through EGL ---------- */
+static int VIDAA_GL_LoadLibrary(_THIS, const char *path)
+{
+    (void)path;
+    if (egl.lib)
+        return 0;
+    egl.lib = dlopen("libmali.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!egl.lib)
+        return SDL_SetError("libmali.so: %s", dlerror());
+#define EL(n) *(void **)&egl.n = dlsym(egl.lib, "egl" #n); if (!egl.n) return SDL_SetError("egl" #n " missing")
+    EL(GetDisplay); EL(Initialize); EL(BindAPI); EL(ChooseConfig); EL(CreateWindowSurface); EL(CreateContext);
+    EL(MakeCurrent); EL(SwapBuffers); EL(SwapInterval); EL(GetError); EL(DestroyContext); EL(DestroySurface);
+    EL(Terminate); EL(GetProcAddress);
+#undef EL
+    return 0;
+}
+
+static void *VIDAA_GL_GetProcAddress(_THIS, const char *proc)
+{
+    void *f = egl.lib ? dlsym(egl.lib, proc) : NULL;
+    if (!f && egl.GetProcAddress)
+        f = egl.GetProcAddress(proc);
+    return f;
+}
+
+static void VIDAA_GL_UnloadLibrary(_THIS) {}
+
+static SDL_GLContext VIDAA_GL_CreateContext(_THIS, SDL_Window *window)
+{
+    int want[32], n = 0, count = 0, i, version[3];
+    void *configs[32];
+    int major = _this->gl_config.major_version >= 2 ? _this->gl_config.major_version : 2;
+
+    if (egl.context) { SDL_SetError("only one GPU context"); return NULL; }
+    if (!scr.surface) { SDL_SetError("no screen"); return NULL; }
+    want[n++] = E_SURFACE_TYPE; want[n++] = E_WINDOW_BIT;
+    want[n++] = E_RENDERABLE_TYPE; want[n++] = major >= 3 ? E_ES3_BIT : E_ES2_BIT;
+    want[n++] = E_RED_SIZE; want[n++] = 8;
+    want[n++] = E_GREEN_SIZE; want[n++] = 8;
+    want[n++] = E_BLUE_SIZE; want[n++] = 8;
+    if (_this->gl_config.depth_size) { want[n++] = E_DEPTH_SIZE; want[n++] = _this->gl_config.depth_size; }
+    if (_this->gl_config.stencil_size) { want[n++] = E_STENCIL_SIZE; want[n++] = _this->gl_config.stencil_size; }
+    want[n++] = E_NONE;
+    version[0] = E_CONTEXT_CLIENT_VERSION; version[1] = major; version[2] = E_NONE;
+
+    egl.display = egl.GetDisplay(NULL);
+    if (!egl.display || !egl.Initialize(egl.display, NULL, NULL)) {
+        SDL_SetError("no EGL display (0x%x)", egl.GetError());
+        egl.display = NULL;
+        return NULL;
+    }
+    egl.BindAPI(E_OPENGL_ES_API);
+    if (!egl.ChooseConfig(egl.display, want, configs, 32, &count) || count < 1) {
+        SDL_SetError("no GPU config for ES %d, depth %d, stencil %d", major, _this->gl_config.depth_size, _this->gl_config.stencil_size);
+        return NULL;
+    }
+    for (i = 0; i < count && !egl.surface; i++) {
+        egl.surface = egl.CreateWindowSurface(egl.display, configs[i], scr.surface, NULL);
+        if (egl.surface)
+            egl.context = egl.CreateContext(egl.display, configs[i], NULL, version);
+    }
+    if (!egl.surface || !egl.context || !egl.MakeCurrent(egl.display, egl.surface, egl.surface, egl.context)) {
+        SDL_SetError("GPU surface or context refused (0x%x)", egl.GetError());
+        return NULL;
+    }
+    SAY("GPU: OpenGL ES %d context, %d config(s) offered, depth %d, stencil %d", major, count,
+        _this->gl_config.depth_size, _this->gl_config.stencil_size);
+    return (SDL_GLContext)egl.context;
+}
+
+static int VIDAA_GL_MakeCurrent(_THIS, SDL_Window *window, SDL_GLContext context)
+{
+    if (!egl.display)
+        return 0;
+    if (!context || !window)
+        return egl.MakeCurrent(egl.display, NULL, NULL, NULL) ? 0 : SDL_SetError("release failed");
+    return egl.MakeCurrent(egl.display, egl.surface, egl.surface, egl.context) ? 0 : SDL_SetError("make current failed (0x%x)", egl.GetError());
+}
+
+static int VIDAA_GL_SetSwapInterval(_THIS, int interval)
+{
+    if (!egl.display)
+        return SDL_SetError("no display");
+    egl.SwapInterval(egl.display, interval < 0 ? 1 : interval);
+    egl.interval = interval;
+    return 0;
+}
+
+static int VIDAA_GL_GetSwapInterval(_THIS) { return egl.interval; }
+
+static int VIDAA_GL_SwapWindow(_THIS, SDL_Window *window)
+{
+    static Uint64 mark, in_swap, last, longest;
+    static int stalls;
+    static int frames;
+    Uint64 t0, t1;
+    unsigned ok;
+    if (!egl.display || !egl.surface)
+        return SDL_SetError("no surface");
+    t0 = SDL_GetPerformanceCounter();
+    ok = egl.SwapBuffers(egl.display, egl.surface);
+    if (egl.interval != 0) {
+        /* Presenting returns at once on this TV, so vertical sync is done by the clock: no more than
+         * one frame every 1/60 s. It is not locked to the screen's own timing. */
+        static Uint64 due;
+        const Uint64 f = SDL_GetPerformanceFrequency(), step = f / 60;
+        Uint64 t = SDL_GetPerformanceCounter();
+        if (due == 0 || t > due + step)
+            due = t;                              /* the first frame, or we fell behind: start again from now */
+        else if (t < due)
+            usleep((useconds_t)((due - t) * 1000000 / f));
+        due += step;
+    }
+    t1 = SDL_GetPerformanceCounter();
+    /* every 300 frames: how fast the program is presenting, and how long presenting itself takes */
+    if (!mark) mark = t0;
+    if (last) {
+        Uint64 gap = t0 - last;                                /* from one frame handed over to the next */
+        if (gap > longest) longest = gap;
+        if (gap * 20 > SDL_GetPerformanceFrequency()) stalls++;  /* over 50 ms */
+    }
+    last = t0;
+    in_swap += t1 - t0;
+    if (++frames == 300 && !stats_on) { frames = 0; in_swap = 0; mark = t1; longest = 0; stalls = 0; }
+    if (frames == 300) {
+        double f = (double)SDL_GetPerformanceFrequency();
+        SAY("%.1f frames a second; presenting takes %.1f ms a frame; longest wait between frames %.0f ms, %d over 50 ms",
+            frames * f / (double)(t1 - mark), in_swap * 1000.0 / f / frames, longest * 1000.0 / f, stalls);
+        frames = 0; in_swap = 0; mark = t1; longest = 0; stalls = 0;
+    }
+    return ok ? 0 : SDL_SetError("swap failed (0x%x)", egl.GetError());
+}
+
+static void VIDAA_GL_DeleteContext(_THIS, SDL_GLContext context)
+{
+    if (egl.display && egl.context) {
+        egl.MakeCurrent(egl.display, NULL, NULL, NULL);
+        egl.DestroyContext(egl.display, egl.context);
+        egl.context = NULL;
+        if (egl.surface) { egl.DestroySurface(egl.display, egl.surface); egl.surface = NULL; }
+    }
+}
+
+/* ---------- controls: the remote (and, if asked, a gamepad) as keyboard keys ---------- */
+#define MAX_IN 8
+static struct { int fd, number, pad, grabbed, mid_x, mid_y, half_x, half_y; } in[MAX_IN];
+static int inputs, mode_down, pump_count;
+static int held_dir[4];                      /* left, right, up, down as last sent */
+static struct { int skip; ino_t ino; time_t made; } seen[32];   /* devices already looked at and left alone */
+
+static int has_bit(const unsigned long *bits, int n) { return (bits[n / (8 * sizeof(long))] >> (n % (8 * sizeof(long)))) & 1; }
+
+static void inputs_open(void)
+{
+    int n, i;
+    for (n = 0; n < 32 && inputs < MAX_IN; n++) {
+        char path[32], name[128] = "";
+        unsigned long keys[(KEY_MAX + 8 * sizeof(long)) / (8 * sizeof(long))], axes[(ABS_MAX + 8 * sizeof(long)) / (8 * sizeof(long))];
+        int fd, pad, remote;
+        for (i = 0; i < inputs && in[i].number != n; i++)
+            ;
+        if (i < inputs)
+            continue;
+        snprintf(path, sizeof(path), "/dev/input/event%d", n);
+        {
+            /* Opening and questioning every device takes long enough to stall the picture, so a device
+             * that was not wanted is not opened again unless it has been replaced by a new one. */
+            struct stat st;
+            if (stat(path, &st) != 0)
+                continue;
+            if (seen[n].skip && seen[n].ino == st.st_ino && seen[n].made == st.st_ctime)
+                continue;
+            seen[n].skip = 0;
+            seen[n].ino = st.st_ino;
+            seen[n].made = st.st_ctime;
+        }
+        fd = open(path, O_RDONLY | O_NONBLOCK);
+        if (fd < 0)
+            continue;
+        memset(keys, 0, sizeof(keys));
+        memset(axes, 0, sizeof(axes));
+        ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name);
+        ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys);
+        ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(axes)), axes);
+        remote = strstr(name, "Hisense") != NULL;
+        pad = !remote && (has_bit(keys, BTN_SOUTH) || has_bit(keys, BTN_TRIGGER)) && (has_bit(axes, ABS_X) || has_bit(axes, ABS_HAT0X)) &&
+              !strstr(name, "MTK") && !strstr(name, "VOC") && !strstr(name, "uinput");
+        if (pad && !pad_keys) pad = 0;            /* the pad belongs to SDL's joystick code */
+        if (!pad && !remote) { seen[n].skip = 1; close(fd); continue; }
+        memset(&in[inputs], 0, sizeof(in[inputs]));
+        in[inputs].fd = fd;
+        in[inputs].number = n;
+        in[inputs].pad = pad;
+        if (pad) {
+            struct input_absinfo a;
+            if (ioctl(fd, EVIOCGABS(ABS_X), &a) == 0) { in[inputs].mid_x = (a.minimum + a.maximum) / 2; in[inputs].half_x = (a.maximum - a.minimum) / 4; }
+            if (ioctl(fd, EVIOCGABS(ABS_Y), &a) == 0) { in[inputs].mid_y = (a.minimum + a.maximum) / 2; in[inputs].half_y = (a.maximum - a.minimum) / 4; }
+        }
+        in[inputs].grabbed = ioctl(fd, EVIOCGRAB, 1) == 0;
+        SAY("input %d \"%s\": %s%s", n, name, pad ? "gamepad" : "remote", in[inputs].grabbed ? ", taken over" : "");
+        inputs++;
+    }
+}
+
+static void inputs_close(void)
+{
+    while (inputs) {
+        inputs--;
+        if (in[inputs].grabbed) ioctl(in[inputs].fd, EVIOCGRAB, 0);
+        close(in[inputs].fd);
+    }
+}
+
+static void key(SDL_Scancode code, int down) { SDL_SendKeyboardKey(down ? SDL_PRESSED : SDL_RELEASED, code); }
+
+static void dir(int which, int down)
+{
+    static const SDL_Scancode codes[4] = { SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, SDL_SCANCODE_UP, SDL_SCANCODE_DOWN };
+    if (held_dir[which] != down) { held_dir[which] = down; key(codes[which], down); }
+}
+
+/* With SDL_VIDAA_PAD_KEYS=1: the 8BitDo M30 (2.4 GHz receiver) as keys, and always the TV's remote. */
+static void key_event(int code, int value)
+{
+    if (value == 2)
+        return;
+    switch (code) {
+    case 0x122: key(SDL_SCANCODE_RETURN, value); return;      /* A */
+    case 0x121: key(SDL_SCANCODE_SPACE, value); return;       /* B */
+    case 0x125: key(SDL_SCANCODE_LSHIFT, value); return;      /* C */
+    case 0x123: key(SDL_SCANCODE_Q, value); return;           /* X */
+    case 0x120: key(SDL_SCANCODE_E, value); return;           /* Y */
+    case 0x124: key(SDL_SCANCODE_TAB, value); return;         /* Z */
+    case 0x126: key(SDL_SCANCODE_COMMA, value); return;       /* left shoulder */
+    case 0x127: key(SDL_SCANCODE_PERIOD, value); return;      /* right shoulder */
+    case 0x128: mode_down = value; return;                    /* Mode: shortcut key only */
+    case 0x129:                                               /* Start; with Mode held: quit */
+        if (value && mode_down) { SAY("Mode + Start: quit asked"); SDL_SendQuit(); return; }
+        key(SDL_SCANCODE_ESCAPE, value); return;
+    /* the TV's Bluetooth remote */
+    case KEY_UP: key(SDL_SCANCODE_UP, value); return;
+    case KEY_DOWN: key(SDL_SCANCODE_DOWN, value); return;
+    case KEY_LEFT: key(SDL_SCANCODE_LEFT, value); return;
+    case KEY_RIGHT: key(SDL_SCANCODE_RIGHT, value); return;
+    case KEY_OK: case KEY_ENTER: case KEY_SELECT: case KEY_KPENTER: key(SDL_SCANCODE_RETURN, value); return;
+    case KEY_BACK: case KEY_ESC: case KEY_EXIT: key(SDL_SCANCODE_ESCAPE, value); return;
+    case KEY_HOMEPAGE: case KEY_HOME: if (value) SDL_SendQuit(); return;
+    default: return;
+    }
+}
+
+static void VIDAA_PumpEvents(_THIS)
+{
+    struct input_event e;
+    int i;
+    {
+        static Uint32 looked_at;
+        Uint32 t = SDL_GetTicks();
+        if (!pump_count++ || t - looked_at >= 2000) { looked_at = t; inputs_open(); }
+    }
+    for (i = 0; i < inputs; i++) {
+        ssize_t got;
+        while ((got = read(in[i].fd, &e, sizeof(e))) == (ssize_t)sizeof(e)) {
+            if (e.type == EV_KEY)
+                key_event(e.code, e.value);
+            else if (e.type == EV_ABS && in[i].pad) {
+                if (e.code == ABS_HAT0X) { dir(0, e.value < 0); dir(1, e.value > 0); }
+                if (e.code == ABS_HAT0Y) { dir(2, e.value < 0); dir(3, e.value > 0); }
+                if (e.code == ABS_X && in[i].half_x) { dir(0, e.value < in[i].mid_x - in[i].half_x); dir(1, e.value > in[i].mid_x + in[i].half_x); }
+                if (e.code == ABS_Y && in[i].half_y) { dir(2, e.value < in[i].mid_y - in[i].half_y); dir(3, e.value > in[i].mid_y + in[i].half_y); }
+            }
+        }
+        if (got < 0 && errno != EAGAIN && errno != EINTR) {
+            SAY("input %d went away", in[i].number);
+            close(in[i].fd);
+            in[i--] = in[--inputs];
+            mode_down = 0;
+            dir(0, 0); dir(1, 0); dir(2, 0); dir(3, 0);
+        }
+    }
+}
+
+/* ---------- windows ---------- */
+static int VIDAA_CreateWindow(_THIS, SDL_Window *window)
+{
+    if (!screen_start())
+        return SDL_SetError("the TV's screen layer could not be taken");
+    window->x = 0;
+    window->y = 0;
+    window->w = scr.w;
+    window->h = scr.h;
+    window->flags |= SDL_WINDOW_FULLSCREEN | SDL_WINDOW_SHOWN | SDL_WINDOW_INPUT_FOCUS;
+    SDL_SetKeyboardFocus(window);
+    SDL_SetMouseFocus(window);
+    return 0;
+}
+
+static void VIDAA_DestroyWindow(_THIS, SDL_Window *window) {}
+/* The picture is always the whole layer, whatever window size the program asked for. */
+static void VIDAA_GetSizeInPixels(_THIS, SDL_Window *window, int *w, int *h) { if (w) *w = scr.w; if (h) *h = scr.h; }
+static void VIDAA_SetWindowSize(_THIS, SDL_Window *window) { window->w = scr.w; window->h = scr.h; }
+static void VIDAA_SetWindowFullscreen(_THIS, SDL_Window *window, SDL_VideoDisplay *display, SDL_bool fullscreen) {}
+
+static int VIDAA_VideoInit(_THIS)
+{
+    SDL_DisplayMode mode;
+    const char *m = getenv("SDL_VIDAA_MODE");
+    int hd = m && !strncmp(m, "1080", 4);
+    SDL_zero(mode);
+    mode.format = SDL_PIXELFORMAT_ARGB8888;
+    mode.w = hd ? 1920 : 3840;
+    mode.h = hd ? 1080 : 2160;
+    mode.refresh_rate = 60;
+    if (SDL_AddBasicVideoDisplay(&mode) < 0)
+        return -1;
+    SDL_AddDisplayMode(&_this->displays[0], &mode);
+    {
+        const char *e = getenv("SDL_VIDAA_PAD_KEYS");
+        pad_keys = e && *e && *e != '0';
+        e = getenv("SDL_VIDAA_STATS");
+        stats_on = e && *e && *e != '0';
+    }
+    inputs_open();
+    return 0;
+}
+
+static int VIDAA_SetDisplayMode(_THIS, SDL_VideoDisplay *display, SDL_DisplayMode *mode) { return 0; }
+
+static void VIDAA_VideoQuit(_THIS)
+{
+    inputs_close();
+    screen_restore();
+}
+
+static void VIDAA_DeleteDevice(SDL_VideoDevice *device) { SDL_free(device); }
+
+static SDL_VideoDevice *VIDAA_CreateDevice(void)
+{
+    SDL_VideoDevice *device = (SDL_VideoDevice *)SDL_calloc(1, sizeof(SDL_VideoDevice));
+    if (!device) { SDL_OutOfMemory(); return NULL; }
+    device->VideoInit = VIDAA_VideoInit;
+    device->VideoQuit = VIDAA_VideoQuit;
+    device->SetDisplayMode = VIDAA_SetDisplayMode;
+    device->PumpEvents = VIDAA_PumpEvents;
+    device->CreateSDLWindow = VIDAA_CreateWindow;
+    device->DestroyWindow = VIDAA_DestroyWindow;
+    device->SetWindowSize = VIDAA_SetWindowSize;
+    device->SetWindowFullscreen = VIDAA_SetWindowFullscreen;
+    device->GetWindowSizeInPixels = VIDAA_GetSizeInPixels;
+    device->GL_GetDrawableSize = VIDAA_GetSizeInPixels;
+    device->GL_LoadLibrary = VIDAA_GL_LoadLibrary;
+    device->GL_GetProcAddress = VIDAA_GL_GetProcAddress;
+    device->GL_UnloadLibrary = VIDAA_GL_UnloadLibrary;
+    device->GL_CreateContext = VIDAA_GL_CreateContext;
+    device->GL_MakeCurrent = VIDAA_GL_MakeCurrent;
+    device->GL_SetSwapInterval = VIDAA_GL_SetSwapInterval;
+    device->GL_GetSwapInterval = VIDAA_GL_GetSwapInterval;
+    device->GL_SwapWindow = VIDAA_GL_SwapWindow;
+    device->GL_DeleteContext = VIDAA_GL_DeleteContext;
+    device->free = VIDAA_DeleteDevice;
+    return device;
+}
+
+VideoBootStrap VIDAA_bootstrap = {
+    "vidaa", "Hisense VIDAA TV (DirectFB layer, EGL on Mali)",
+    VIDAA_CreateDevice,
+    NULL
+};
+
+#endif /* SDL_VIDEO_DRIVER_VIDAA */

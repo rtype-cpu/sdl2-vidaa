@@ -620,6 +620,55 @@ static void *watcher(void *unused)
             if (!(fds[i].revents & (POLLIN | POLLERR | POLLHUP))) continue;
             while ((got = read(fds[i].fd, &e, sizeof(e))) == (ssize_t)sizeof(e)) {
                 if (e.type != EV_KEY) continue;
+                /* Volume and mute belong to the TV. The remote is taken over while a program runs, so the TV
+                 * never sees them: each press is played to the TV again, as one tap, by letting go of the
+                 * remote for a moment and writing the key into it.
+                 * The kernel drops a key event that does not change the key's state, and after a real press
+                 * the key already counts as down. So a press is written as up, down, up: the TV sees a whole
+                 * tap, and the key is left "up", which also lets the remote's repeats (value 2, which the
+                 * kernel always passes) each be written as another tap. The real release then changes
+                 * nothing and never arrives. What is written comes back to this reader too: it is told
+                 * apart by arriving within a moment of being written. */
+                if (e.code == KEY_VOLUMEUP || e.code == KEY_VOLUMEDOWN || e.code == KEY_MUTE) {
+                    static Uint32 wrote_at;
+                    struct input_event out[6];
+                    int n = 0, first = e.value == 1;
+                    char path[40];
+                    int wfd;
+                    if (SDL_getenv("SDL_VIDAA_KEEP_VOLUME_KEYS")) goto keep;
+                    if (e.value != 2 && wrote_at && SDL_GetTicks() - wrote_at < 80) continue;   /* our own writing coming back */
+                    if (e.value == 0) continue;                                                 /* a release: nothing to play */
+                    if (e.value == 2 && e.code == KEY_MUTE) continue;                           /* mute does not repeat */
+                    memset(out, 0, sizeof(out));
+                    if (first) {
+                        out[n].type = EV_KEY; out[n].code = e.code; out[n++].value = 0;
+                        out[n].type = EV_SYN; out[n++].code = SYN_REPORT;
+                    }
+                    out[n].type = EV_KEY; out[n].code = e.code; out[n++].value = 1;
+                    out[n].type = EV_SYN; out[n++].code = SYN_REPORT;
+                    SDL_snprintf(path, sizeof(path), "/dev/input/event%d", idx[i]);
+                    wfd = open(path, O_WRONLY | O_NONBLOCK);
+                    if (wfd < 0) {
+                        if (stats_on) fprintf(stderr, "sdl-vidaa: volume key %d: could not open %s to play it to the TV (error %d)\n", e.code, path, errno);
+                        continue;
+                    }
+                    ioctl(fds[i].fd, EVIOCGRAB, 0);
+                    {
+                        ssize_t a = write(wfd, out, (size_t)n * sizeof(out[0])), b;
+                        usleep(20000);                   /* a tap the TV can tell is a tap */
+                        out[0].type = EV_KEY; out[0].code = e.code; out[0].value = 0;
+                        out[1].type = EV_SYN; out[1].code = SYN_REPORT; out[1].value = 0;
+                        b = write(wfd, out, 2 * sizeof(out[0]));
+                        usleep(15000);                   /* time for the TV to read it before the remote is taken back */
+                        if (stats_on) fprintf(stderr, "sdl-vidaa: volume key %d (%s) played to the TV: wrote %d and %d bytes\n", e.code, first ? "press" : "repeat", (int)a, (int)b);
+                    }
+                    ioctl(fds[i].fd, EVIOCGRAB, 1);
+                    close(wfd);
+                    wrote_at = SDL_GetTicks();
+                    if (!wrote_at) wrote_at = 1;
+                    continue;
+                }
+            keep:
                 if (e.code == KEY_BACK || e.code == KEY_EXIT || e.code == KEY_ESC) {
                     if (e.value == 1) {                  /* a fresh press: remember when, for "five presses in 3 seconds" */
                         presses[press_n++ % 5] = now ? now : 1;
@@ -700,7 +749,15 @@ static void key_event(int code, int value)
     case KEY_OK: case KEY_ENTER: case KEY_SELECT: case KEY_KPENTER: key(SDL_SCANCODE_RETURN, value); return;
     case KEY_BACK: case KEY_ESC: case KEY_EXIT: key(SDL_SCANCODE_ESCAPE, value); return;
     case KEY_HOMEPAGE: case KEY_HOME: if (value) SDL_SendQuit(); return;
-    default: return;
+    /* channel and number buttons, for programs that play television */
+    case KEY_CHANNELUP: key(SDL_SCANCODE_PAGEUP, value); return;
+    case KEY_CHANNELDOWN: key(SDL_SCANCODE_PAGEDOWN, value); return;
+    case KEY_0: case KEY_NUMERIC_0: key(SDL_SCANCODE_0, value); return;
+    case KEY_INFO: key(SDL_SCANCODE_I, value); return;
+    default:
+        if (code >= KEY_1 && code <= KEY_9) key((SDL_Scancode)(SDL_SCANCODE_1 + (code - KEY_1)), value);
+        else if (code >= KEY_NUMERIC_1 && code <= KEY_NUMERIC_9) key((SDL_Scancode)(SDL_SCANCODE_1 + (code - KEY_NUMERIC_1)), value);
+        return;
     }
 }
 

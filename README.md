@@ -3,7 +3,8 @@
 SDL2 for Hisense VIDAA televisions: a screen driver and a sound driver for
 [SDL 2.32.8](https://github.com/libsdl-org/SDL), plus a small patch that registers them. With it, an
 ordinary SDL2 program (2D renderer or OpenGL ES, sound, remote control, game controller) can be built
-on a PC and run full screen on the TV.
+on a PC and run full screen on the TV, at 1920x1080 or at a true 3840x2160: the driver can switch the
+TV's graphics layer to 4K, one layer pixel per panel pixel, which the TV's own apps do not get.
 
 It began as the layer under GZDoom in [vidaa-retro](https://github.com/rtype-cpu/vidaa-retro), a
 collection of emulators and games built for the same TV, and is kept here on its own so that other
@@ -143,7 +144,7 @@ ends after the given number of seconds, or on Back or Home on the remote.
   skipped frame is possible; none was noticed.
 - When a program exits, the driver empties the picture, so that the last frame does not stay on the
   screen, and then sets the layer's size again, which makes the TV's own interface draw itself.
-  (Without that a program started over SSH left a black screen until Home was pressed.)
+  (Without that a program started over SSH leaves a black screen until Home is pressed.)
   `SDL_VIDAA_REDRAW=0` turns the second step off.
 - **Drawing without the GPU works, but is second best.** `SDL_GetWindowSurface` and SDL's software
   renderer are supported for TVs whose GPU cannot be used and for programs that only draw in memory.
@@ -156,8 +157,8 @@ ends after the given number of seconds, or on Back or Home on the remote.
   It first checks that the word there holds a value seen on that firmware; if not, it refuses, writes
   nothing, and `SDL_GetWindowSurface` fails with an error saying so. On another firmware expect that
   refusal, not a picture.
-- **Never copy pixels into the layer's own surface.** That was tried first: the layer's memory is
-  protected on the test TV, and the first touch gave a kernel panic ("MIUP hit") and a restart.
+- **Never copy pixels into the layer's own surface.** The layer's memory is protected on the test TV:
+  the first touch gives a kernel panic ("MIUP hit") and a restart.
 - One window, full screen. No mouse, no text input, no screen-mode list beyond the layer's size.
 - Only the 8BitDo M30 2.4G has a controller layout added here; other pads depend on SDL's own list.
 - Not for SDL3, and not offered to the SDL project: it depends on one TV's private set-up.

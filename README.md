@@ -185,4 +185,5 @@ is its authors' work, used under its licence. Corrections and reviews are welcom
 ## Licence
 
 The drivers, patch, build script and test program are under the zlib licence, the same as SDL: see
-`LICENSE`. The headers in `directfb-headers/` are DirectFB's, under the LGPL 2.1.
+`LICENSE`, and `NOTICE` for which files it covers. The headers in `directfb-headers/` are DirectFB's,
+under the LGPL 2.1.

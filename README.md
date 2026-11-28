@@ -166,6 +166,13 @@ ends after the given number of seconds, or on Back or Home on the remote.
   3840x2160, never ask for a buffer mode, and never lock the layer's surface to write pixels into it:
   each froze the picture or panicked the kernel.
 
+## Contributing
+
+Pull requests that make the drivers work on another VIDAA model or firmware are welcome. Say which
+model and firmware you tested on, keep what is specific to your TV behind a check for it, and do not
+loosen the checks that guard the firmware-specific steps. Reports from other TVs, working or not, are
+useful too: open an issue with the TV's model, its firmware and what `vidaa_test` printed.
+
 ## How this was made: AI use
 
 In the interest of transparency: **the drivers, patch, build script, test program and this page were

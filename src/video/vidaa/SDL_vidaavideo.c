@@ -164,6 +164,22 @@ static void screen_restore(void)
         back.c.height = 1080;
         SAY("layer put back to 1920x1080: result %d", (int)scr.layer->SetConfiguration(scr.layer, &back.c));
         scr.changed = 0;
+    } else if (scr.layer && scr.admin) {
+        /* The layer was left at its own size, and our picture has just been emptied. Nothing tells the
+         * TV's interface to draw itself again, so a program started over SSH left a black screen until
+         * Home was pressed. Setting the layer's size again makes the TV redraw. */
+        const char *how = getenv("SDL_VIDAA_REDRAW");               /* 0 = do nothing, 2 = by way of 3840x2160 */
+        int mode = how ? atoi(how) : 1;
+        memset(&back, 0, sizeof(back));
+        back.c.flags = DLCONF_WIDTH | DLCONF_HEIGHT;
+        if (mode == 2) {
+            back.c.width = 3840;
+            back.c.height = 2160;
+            scr.layer->SetConfiguration(scr.layer, &back.c);
+        }
+        back.c.width = scr.w;
+        back.c.height = scr.h;
+        if (mode) SAY("layer size set again so that the TV redraws: result %d", (int)scr.layer->SetConfiguration(scr.layer, &back.c));
     }
     if (scr.layer && scr.admin) { scr.layer->SetCooperativeLevel(scr.layer, DLSCL_SHARED); scr.admin = 0; }
     if (scr.layer) { scr.layer->Release(scr.layer); scr.layer = NULL; }
@@ -431,7 +447,7 @@ static void VIDAA_GL_DeleteContext(_THIS, SDL_GLContext context)
 
 /* ---------- controls: the remote (and, if asked, a gamepad) as keyboard keys ---------- */
 #define MAX_IN 8
-static struct { int fd, number, pad, grabbed, dead, mid_x, mid_y, half_x, half_y; } in[MAX_IN];
+static struct { int fd, number, pad, grabbed, dead, layout, mid_x, mid_y, half_x, half_y; } in[MAX_IN];
 static int inputs, mode_down, pump_count;
 static int held_dir[4];                      /* left, right, up, down as last sent */
 static struct { int skip; ino_t ino; time_t made; } seen[32];   /* devices already looked at and left alone */
@@ -440,6 +456,56 @@ static pthread_mutex_t in_lock = PTHREAD_MUTEX_INITIALIZER;     /* the list of d
 static volatile int watcher_stop;
 
 static int has_bit(const unsigned long *bits, int n) { return (bits[n / (8 * sizeof(long))] >> (n % (8 * sizeof(long)))) & 1; }
+
+/* A saved controller layout (/APPS/vidaa-retro/pad.txt, made by vidaa-retro's padsetup program). The
+ * pad-as-keys table below is written for the 8BitDo M30's codes; for the controller named in that file,
+ * what it sends is first turned into those codes. Only used with SDL_VIDAA_PAD_KEYS=1. */
+static struct {
+    char name[128];
+    int loaded, n;
+    struct { int is_axis, code, sign, to, down; } e[32];
+    int mid[ABS_CNT], half[ABS_CNT];
+} layout;
+
+static void layout_load(void)
+{
+    static const struct { const char *role; int to; } roles[] = {
+        { "A", 0x122 }, { "B", 0x121 }, { "C", 0x125 }, { "X", 0x123 }, { "Y", 0x120 }, { "Z", 0x124 },
+        { "L", 0x126 }, { "R", 0x127 }, { "MODE", 0x128 }, { "START", 0x129 },
+        { "LEFT", -1 }, { "RIGHT", -2 }, { "UP", -3 }, { "DOWN", -4 } };       /* directions: dir(0..3) */
+    FILE *f;
+    char line[256];
+    if (layout.loaded)
+        return;
+    layout.loaded = 1;
+    f = fopen("/APPS/vidaa-retro/pad.txt", "r");
+    if (!f)
+        return;
+    while (fgets(line, sizeof(line), f)) {
+        char *eq = strchr(line, '=');
+        unsigned i;
+        line[strcspn(line, "\r\n")] = 0;
+        if (line[0] == '#' || !eq)
+            continue;
+        *eq++ = 0;
+        if (!strcmp(line, "name")) { snprintf(layout.name, sizeof(layout.name), "%s", eq); continue; }
+        for (i = 0; i < sizeof(roles) / sizeof(roles[0]) && layout.n < 32; i++) {
+            if (strcmp(line, roles[i].role) || (eq[0] != 'k' && eq[0] != 'a'))
+                continue;
+            layout.e[layout.n].is_axis = eq[0] == 'a';
+            layout.e[layout.n].code = atoi(eq + 1);
+            layout.e[layout.n].sign = strchr(eq, '-') ? -1 : 1;
+            layout.e[layout.n].to = roles[i].to;
+            layout.e[layout.n].down = 0;
+            layout.n++;
+        }
+    }
+    fclose(f);
+    if (!layout.name[0]) layout.n = 0;
+    if (layout.n) SAY("controller layout: %d controls saved for \"%s\"", layout.n, layout.name);
+}
+
+static int layout_for(const char *name) { layout_load(); return layout.n > 0 && !strcmp(name, layout.name); }
 
 static void inputs_open(void)
 {
@@ -479,12 +545,25 @@ static void inputs_open(void)
         remote = strstr(name, "Hisense") != NULL || strstr(name, "IR Receiver") != NULL;
         pad = !remote && (has_bit(keys, BTN_SOUTH) || has_bit(keys, BTN_TRIGGER)) && (has_bit(axes, ABS_X) || has_bit(axes, ABS_HAT0X)) &&
               !strstr(name, "MTK") && !strstr(name, "VOC") && !strstr(name, "uinput");
+        if (!remote && layout_for(name)) pad = 1;   /* the controller padsetup was taught */
         if (pad && !pad_keys) pad = 0;            /* the pad belongs to SDL's joystick code */
         if (!pad && !remote) { seen[n].skip = 1; close(fd); continue; }
         memset(&in[inputs], 0, sizeof(in[inputs]));
         in[inputs].fd = fd;
         in[inputs].number = n;
         in[inputs].pad = pad;
+        in[inputs].layout = pad && layout_for(name);
+        if (in[inputs].layout) {
+            int k;
+            for (k = 0; k < layout.n; k++) {
+                struct input_absinfo a;
+                int c = layout.e[k].code;
+                if (layout.e[k].is_axis && c >= 0 && c < ABS_CNT && ioctl(fd, EVIOCGABS(c), &a) == 0) {
+                    layout.mid[c] = (a.minimum + a.maximum) / 2;
+                    layout.half[c] = (a.maximum - a.minimum) / 4;
+                }
+            }
+        }
         if (pad) {
             struct input_absinfo a;
             if (ioctl(fd, EVIOCGABS(ABS_X), &a) == 0) { in[inputs].mid_x = (a.minimum + a.maximum) / 2; in[inputs].half_x = (a.maximum - a.minimum) / 4; }
@@ -648,7 +727,22 @@ static void VIDAA_PumpEvents(_THIS)
         ssize_t got = 0;
         if (in[i].pad) {
             while ((got = read(in[i].fd, &e, sizeof(e))) == (ssize_t)sizeof(e)) {
-                if (e.type == EV_KEY)
+                if (in[i].layout) {                 /* a taught controller: turn what it sends into the M30's codes */
+                    int k;
+                    for (k = 0; k < layout.n; k++) {
+                        int down;
+                        if (layout.e[k].code != e.code || layout.e[k].is_axis != (e.type == EV_ABS) || (e.type != EV_KEY && e.type != EV_ABS))
+                            continue;
+                        if (e.type == EV_KEY) { if (e.value == 2) continue; down = e.value != 0; }
+                        else down = layout.e[k].sign < 0 ? e.value < layout.mid[e.code] - layout.half[e.code] : e.value > layout.mid[e.code] + layout.half[e.code];
+                        if (down == layout.e[k].down)
+                            continue;
+                        layout.e[k].down = down;
+                        if (layout.e[k].to < 0) dir(-layout.e[k].to - 1, down);
+                        else key_event(layout.e[k].to, down);
+                    }
+                }
+                else if (e.type == EV_KEY)
                     key_event(e.code, e.value);
                 else if (e.type == EV_ABS) {
                     if (e.code == ABS_HAT0X) { dir(0, e.value < 0); dir(1, e.value > 0); }

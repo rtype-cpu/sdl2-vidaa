@@ -77,7 +77,7 @@ Environment variables:
 | Variable | Effect |
 |---|---|
 | `SDL_VIDAA_MODE=1080` | Leave the graphics layer at 1920x1080 (the TV scales it up). Default is 3840x2160. Filling a 4K layer every frame is slow for 3D programs: GZDoom reached about 52 frames a second at best in 4K and 82 to 118 at 1080. |
-| `SDL_VIDAA_PAD_KEYS=1` | Read the game controller in the video driver and send it as keyboard keys, for programs that only know a keyboard. Mode + Start then asks the program to quit. SDL's joystick code then reports no controllers, so that it does not take the pad away from the driver. Only the M30's buttons are mapped (A Return, B Space, C left Shift, X Q, Y E, Z Tab, shoulders comma and full stop, Start Escape, direction pad arrows). |
+| `SDL_VIDAA_PAD_KEYS=1` | Read the game controller in the video driver and send it as keyboard keys, for programs that only know a keyboard. Mode + Start then asks the program to quit. SDL's joystick code then reports no controllers, so that it does not take the pad away from the driver. Only the M30's buttons are mapped (A Return, B Space, C left Shift, X Q, Y E, Z Tab, shoulders comma and full stop, Start Escape, direction pad arrows). Another controller can be taught: if `/APPS/vidaa-retro/pad.txt` exists (vidaa-retro's `padsetup` program writes it), the controller it names is first turned into the M30's codes. |
 | `SDL_VIDAA_KEEP_ALPHA=1` | Leave the picture's alpha as the program drew it. By default the driver sets alpha to 1 over the whole picture just before presenting, because the TV blends its graphics layer over the video plane and anything drawn with alpha 0 would show black (GZDoom's sky did). |
 | `SDL_VIDAA_STATS=1` | Every 300 frames, print the frame rate, how long presenting takes, the longest wait between two frames and how many waits were over 50 ms. Also prints the code of every key the remote sends. |
 | `SDL_VIDAA_NO_GPU=1` | A test switch: refuse to load the GPU driver, to see how a program behaves on a TV whose GPU cannot be used. |
@@ -141,9 +141,10 @@ ends after the given number of seconds, or on Back or Home on the remote.
 - 60 Hz only: programs draw into the TV's graphics layer, which is refreshed at 60 Hz whatever the
   panel can do. Pacing is by the clock, not by the screen's refresh, so an occasional repeated or
   skipped frame is possible; none was noticed.
-- When a program exits, the driver leaves an empty, see-through picture, so that its last frame does
-  not stay on the screen. A program started over SSH then leaves the screen black until the TV's own
-  interface redraws, which pressing Home on the remote does.
+- When a program exits, the driver empties the picture, so that the last frame does not stay on the
+  screen, and then sets the layer's size again, which makes the TV's own interface draw itself.
+  (Without that a program started over SSH left a black screen until Home was pressed.)
+  `SDL_VIDAA_REDRAW=0` turns the second step off.
 - **Drawing without the GPU works, but is second best.** `SDL_GetWindowSurface` and SDL's software
   renderer are supported for TVs whose GPU cannot be used and for programs that only draw in memory.
   The picture is copied into a DirectFB window of the driver's own, which the TV's compositor shows.

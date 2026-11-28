@@ -166,6 +166,15 @@ ends after the given number of seconds, or on Back or Home on the remote.
   3840x2160, never ask for a buffer mode, and never lock the layer's surface to write pixels into it:
   each froze the picture or panicked the kernel.
 
+## How this was made: AI use
+
+In the interest of transparency: **the drivers, patch, build script, test program and this page were
+written by an AI assistant**, Anthropic's Claude (through Claude Code), working with the TV's owner,
+who set the goals and did the testing that needs a person watching the screen. The code has been
+tested by use on one TV, as this page describes. It has not had an independent review by an
+experienced developer; read it with that in mind before running it as root on your own TV. SDL itself
+is its authors' work, used under its licence. Corrections and reviews are welcome.
+
 ## Licence
 
 The drivers, patch, build script and test program are under the zlib licence, the same as SDL: see

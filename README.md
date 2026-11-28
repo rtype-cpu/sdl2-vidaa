@@ -80,6 +80,7 @@ Environment variables:
 | `SDL_VIDAA_KEEP_ALPHA=1` | Leave the picture's alpha as the program drew it. By default the driver sets alpha to 1 over the whole picture just before presenting, because the TV blends its graphics layer over the video plane and anything drawn with alpha 0 would show black (GZDoom's sky did). |
 | `SDL_VIDAA_STATS=1` | Every 300 frames, print the frame rate, how long presenting takes, the longest wait between two frames and how many waits were over 50 ms. Also prints the code of every key the remote sends. |
 | `SDL_VIDAA_NO_GPU=1` | A test switch: refuse to load the GPU driver, to see how a program behaves on a TV whose GPU cannot be used. |
+| `SDL_VIDAA_SOFT_HIDDEN=1` | A test switch: when drawing without the GPU, do everything except make the window visible. A safe first run on an unknown TV. |
 
 SDL hint: `SDL_VIDAA_GRAB_CONTROLLERS=0` stops controllers being taken exclusively.
 
@@ -142,10 +143,19 @@ ends after the given number of seconds, or on Back or Home on the remote.
 - When a program exits, the driver leaves an empty, see-through picture, so that its last frame does
   not stay on the screen. A program started over SSH then leaves the screen black until the TV's own
   interface redraws, which pressing Home on the remote does.
-- **OpenGL ES only: there is no drawing without the GPU.** `SDL_GetWindowSurface` and SDL's software
-  renderer do not work. A version that copied pixels into the layer from the processor was tried: the
-  layer's memory is protected on the test TV, and the first touch gave a kernel panic ("MIUP hit") and
-  a restart. SDL's ordinary 2D renderer is fine, because it draws through OpenGL ES by itself.
+- **Drawing without the GPU works, but is second best.** `SDL_GetWindowSurface` and SDL's software
+  renderer are supported for TVs whose GPU cannot be used and for programs that only draw in memory.
+  The picture is copied into a DirectFB window of the driver's own, which the TV's compositor shows.
+  On the test TV with the GPU switched off, a full 1920x1080 screen ran at about 44 frames a second
+  (61 with the window hidden), against a steady 60 with room to spare through the GPU. It needs
+  `SDL_VIDAA_MODE=1080`, and it cannot be mixed with OpenGL in the same window.
+- **It depends on one firmware's internals.** The TV only shows a window whose surface has a private
+  "shared" bit set, and the driver sets it by hand at a position found on firmware V02.09.50U.Q0311.
+  It first checks that the word there holds a value seen on that firmware; if not, it refuses, writes
+  nothing, and `SDL_GetWindowSurface` fails with an error saying so. On another firmware expect that
+  refusal, not a picture.
+- **Never copy pixels into the layer's own surface.** That was tried first: the layer's memory is
+  protected on the test TV, and the first touch gave a kernel panic ("MIUP hit") and a restart.
 - One window, full screen. No mouse, no text input, no screen-mode list beyond the layer's size.
 - Only the 8BitDo M30 2.4G has a controller layout added here; other pads depend on SDL's own list.
 - Not for SDL3, and not offered to the SDL project: it depends on one TV's private set-up.

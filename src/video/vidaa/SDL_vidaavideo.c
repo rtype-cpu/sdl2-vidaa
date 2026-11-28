@@ -18,6 +18,7 @@
  * Worked out on one TV (100U7 series, MediaTek, Mali-G57). Never call DirectFB's TestConfiguration,
  * take the layer exclusively at 3840x2160, ask for a buffer mode, or lock the layer's surface to write
  * pixels into it from the processor: each froze the picture or panicked the kernel on the test TV.
+ * (Drawing without the GPU goes through a DirectFB window instead: see further down.)
  *
  * This file is offered under the same zlib licence as SDL.
  */
@@ -93,6 +94,25 @@ static struct {
     int admin, changed, w, h, started;
 } scr;
 
+/* drawing without the GPU (see further down): a DirectFB window of our own */
+static struct {
+    IDirectFBWindow *window;
+    IDirectFBSurface *surface;
+    Uint32 *pixels;
+    unsigned *forced, original;                   /* the vendor's surface word we changed, and what it held */
+    int swap, shown, hidden, refused, frames;
+} soft;
+
+static void soft_close(void)
+{
+    if (soft.window && soft.shown) soft.window->SetOpacity(soft.window, 0);
+    if (soft.forced) { *soft.forced = soft.original; soft.forced = NULL; }
+    if (soft.surface) { soft.surface->Release(soft.surface); soft.surface = NULL; }
+    if (soft.window) { soft.window->Destroy(soft.window); soft.window->Release(soft.window); soft.window = NULL; }
+    if (soft.frames) SAY("drawing without the GPU: %d frames shown, %d refused", soft.frames, soft.refused);
+    soft.shown = 0;
+}
+
 /* The picture is drawn straight into the layer's surface, so the last frame would stay on the TV's
  * screen after the program has gone. Leave an empty, see-through picture instead. Called while the GPU
  * context still exists. */
@@ -135,6 +155,7 @@ static void screen_restore(void)
         egl.Terminate(egl.display);
         egl.display = egl.surface = egl.context = NULL;
     }
+    soft_close();
     if (scr.surface) { scr.surface->Release(scr.surface); scr.surface = NULL; }
     if (scr.layer && scr.changed) {
         memset(&back, 0, sizeof(back));
@@ -666,10 +687,123 @@ static int VIDAA_CreateWindow(_THIS, SDL_Window *window)
 
 static void VIDAA_DestroyWindow(_THIS, SDL_Window *window) {}
 
-/* There is deliberately no drawing without the GPU (SDL's window surface). It was tried by locking the
- * layer's surface and copying pixels into it: on the test TV the layer's memory is protected against
- * the processor, and the first touch gave "Kernel panic: MIUP hit" and a restart. Programs must draw
- * through OpenGL ES; SDL's 2D renderer does so by itself. */
+/* ---------- drawing without the GPU: SDL's window surface, through a DirectFB window ----------
+ * For TVs whose GPU cannot be used, and for programs that only draw in memory: SDL_GetWindowSurface and
+ * SDL's software renderer land here. The picture is kept in ordinary memory and copied, on every
+ * update, into the surface of a DirectFB window of our own on the same layer; the TV's compositor puts
+ * the window on the screen. Two things about it were learned the hard way on the test TV:
+ *
+ *  - The copy must go into a WINDOW's surface. Writing into the layer's own surface from the processor
+ *    hits protected memory there: "Kernel panic: MIUP hit", and the TV restarts.
+ *  - The TV only shows a window whose surface has a certain bit (0x20000, "shared") set in the vendor's
+ *    private record, and ordinary programs' windows never get it. It is set here by hand, at a position
+ *    found on firmware V02.09.50U.Q0311, after checking that the word there holds one of the two values
+ *    seen on that firmware; if it holds anything else the path is refused, and nothing is written.
+ *    It is put back before the window is destroyed.
+ *
+ * It needs the 1920x1080 layer, and showing a frame costs about 10 ms against well under 1 ms through
+ * the GPU. */
+static int VIDAA_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format, void **pixels, int *pitch)
+{
+    static union { DFBWindowDescription w; char room[1024]; } box;
+    static union { DFBDisplayLayerConfig c; char room[1024]; } cfg;
+    DFBResult r;
+    if (!scr.layer)
+        return SDL_SetError("no screen");
+    if (egl.context)
+        return SDL_SetError("this window already draws through the GPU");
+    if (scr.changed || scr.w != 1920 || scr.h != 1080)
+        return SDL_SetError("drawing without the GPU needs the 1920x1080 layer: set SDL_VIDAA_MODE=1080");
+    if (!soft.window) {
+        /* the layer's own surface and our control of the layer are for the GPU path: give both back */
+        if (scr.surface) { scr.surface->Release(scr.surface); scr.surface = NULL; }
+        if (scr.admin) { scr.layer->SetCooperativeLevel(scr.layer, DLSCL_SHARED); scr.admin = 0; }
+        memset(&cfg, 0, sizeof(cfg));
+        scr.layer->GetConfiguration(scr.layer, &cfg.c);
+        soft.swap = ((unsigned)cfg.c.pixelformat & 0x7f) == 37;       /* ABGR: blue and red the other way round */
+        if (cfg.c.pixelformat != DSPF_ARGB && cfg.c.pixelformat != DSPF_RGB32 && !soft.swap)
+            return SDL_SetError("the layer's pixel format (0x%x) is not 32-bit ARGB or ABGR", (unsigned)cfg.c.pixelformat);
+        memset(&box, 0, sizeof(box));
+        box.w.flags = DWDESC_POSX | DWDESC_POSY | DWDESC_WIDTH | DWDESC_HEIGHT | DWDESC_PIXELFORMAT | DWDESC_CAPS;
+        box.w.caps = DWCAPS_DOUBLEBUFFER;
+        box.w.pixelformat = cfg.c.pixelformat;
+        box.w.width = scr.w;
+        box.w.height = scr.h;
+        box.w.posx = 0;
+        box.w.posy = 0;
+        r = scr.layer->CreateWindow(scr.layer, &box.w, &soft.window);
+        if (r != DFB_OK || !soft.window) { soft.window = NULL; return SDL_SetError("no DirectFB window (%d)", (int)r); }
+        if (soft.window->GetSurface(soft.window, &soft.surface) != DFB_OK || !soft.surface) {
+            soft_close();
+            return SDL_SetError("the DirectFB window has no surface");
+        }
+        soft.window->SetStackingClass(soft.window, DWSC_UPPER);
+        soft.window->MoveTo(soft.window, 0, 0);
+        {
+            char *data = *(char **)soft.surface;
+            char *core = data ? *(char **)(data + 104) : NULL;
+            unsigned *word = core ? (unsigned *)(core + 216) : NULL;
+            if (!word || (*word != 0x18 && *word != 0x08)) {
+                unsigned seen_word = word ? *word : 0;
+                soft_close();
+                return SDL_SetError("this firmware's surface record is not as expected (0x%08x): drawing without the GPU is not known to be safe here", seen_word);
+            }
+            soft.original = *word;
+            soft.forced = word;
+            *soft.forced = soft.original | 0x20000;
+        }
+        SAY("drawing without the GPU: a %dx%d DirectFB window, pixel format 0x%x", scr.w, scr.h, (unsigned)cfg.c.pixelformat);
+    }
+    SDL_free(soft.pixels);
+    soft.pixels = (Uint32 *)SDL_calloc((size_t)scr.w * scr.h, 4);
+    if (!soft.pixels)
+        return SDL_OutOfMemory();
+    *format = SDL_PIXELFORMAT_ARGB8888;
+    *pixels = soft.pixels;
+    *pitch = scr.w * 4;
+    return 0;
+}
+
+static int VIDAA_UpdateWindowFramebuffer(_THIS, SDL_Window *window, const SDL_Rect *rects, int numrects)
+{
+    void *ptr = NULL;
+    int row = 0, x, y;
+    DFBResult r;
+    if (!soft.surface || !soft.pixels)
+        return SDL_SetError("no screen");
+    r = soft.surface->Lock(soft.surface, DSLF_WRITE, &ptr, &row);
+    if (r != DFB_OK || !ptr || row < scr.w * 4) {
+        if (r == DFB_OK) soft.surface->Unlock(soft.surface);
+        return SDL_SetError("the window's surface cannot be written to (%d, row %d)", (int)r, row);
+    }
+    for (y = 0; y < scr.h; y++) {
+        const Uint32 *s = soft.pixels + (size_t)y * scr.w;
+        Uint32 *d = (Uint32 *)((Uint8 *)ptr + (size_t)y * row);
+        if (soft.swap)
+            for (x = 0; x < scr.w; x++)
+                d[x] = 0xff000000u | (s[x] & 0x0000ff00u) | ((s[x] & 0x00ff0000u) >> 16) | ((s[x] & 0x000000ffu) << 16);
+        else
+            for (x = 0; x < scr.w; x++)
+                d[x] = s[x] | 0xff000000u;
+    }
+    soft.surface->Unlock(soft.surface);
+    r = soft.surface->Flip(soft.surface, NULL, DSFLIP_NONE);
+    if (r != DFB_OK && !soft.refused++)
+        SAY("the TV refused a frame drawn without the GPU (%d)", (int)r);
+    if (!soft.shown && !soft.hidden) {             /* the window appears once it has a picture */
+        soft.window->SetOpacity(soft.window, 0xff);
+        soft.window->RaiseToTop(soft.window);
+        soft.shown = 1;
+    }
+    soft.frames++;
+    return r == DFB_OK ? 0 : SDL_SetError("frame refused (%d)", (int)r);
+}
+
+static void VIDAA_DestroyWindowFramebuffer(_THIS, SDL_Window *window)
+{
+    SDL_free(soft.pixels);
+    soft.pixels = NULL;
+}
 
 static void VIDAA_GetSizeInPixels(_THIS, SDL_Window *window, int *w, int *h) { if (w) *w = scr.w; if (h) *h = scr.h; }
 static void VIDAA_SetWindowSize(_THIS, SDL_Window *window) { window->w = scr.w; window->h = scr.h; }
@@ -693,6 +827,10 @@ static int VIDAA_VideoInit(_THIS)
         pad_keys = e && *e && *e != '0';
         e = getenv("SDL_VIDAA_STATS");
         stats_on = e && *e && *e != '0';
+    }
+    {
+        const char *e = getenv("SDL_VIDAA_SOFT_HIDDEN");          /* a test switch: draw without the GPU, but never show the window */
+        soft.hidden = e && *e && *e != '0';
     }
     inputs_open();
     {
@@ -727,6 +865,9 @@ static SDL_VideoDevice *VIDAA_CreateDevice(void)
     device->SetWindowSize = VIDAA_SetWindowSize;
     device->SetWindowFullscreen = VIDAA_SetWindowFullscreen;
     device->GetWindowSizeInPixels = VIDAA_GetSizeInPixels;
+    device->CreateWindowFramebuffer = VIDAA_CreateWindowFramebuffer;
+    device->UpdateWindowFramebuffer = VIDAA_UpdateWindowFramebuffer;
+    device->DestroyWindowFramebuffer = VIDAA_DestroyWindowFramebuffer;
     device->GL_GetDrawableSize = VIDAA_GetSizeInPixels;
     device->GL_LoadLibrary = VIDAA_GL_LoadLibrary;
     device->GL_GetProcAddress = VIDAA_GL_GetProcAddress;

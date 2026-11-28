@@ -5,8 +5,10 @@ SDL2 for Hisense VIDAA televisions: a screen driver and a sound driver for
 ordinary SDL2 program (2D renderer or OpenGL ES, sound, remote control, game controller) can be built
 on a PC and run full screen on the TV.
 
-It was written to get GZDoom running on one TV, and is the SDL part of
-[vidaa-retro](https://github.com/rtype-cpu/vidaa-retro).
+It began as the layer under GZDoom in [vidaa-retro](https://github.com/rtype-cpu/vidaa-retro), a
+collection of emulators and games built for the same TV, and is kept here on its own so that other
+SDL2 programs can use it. vidaa-retro's GZDoom is built on this repository and is the larger example
+of a program using it.
 
 > **Tested on one television only.** A Hisense 100U7 series (sold in Australia as 100U7SAU), VIDAA
 > firmware V02.09.50U.Q0311, MediaTek chip, Mali-G57. The TV must already be rooted, which this project
@@ -38,7 +40,9 @@ Measured with the test program in `test/` on the test TV:
 | Game controller | 8BitDo M30 2.4G found by SDL's own Linux joystick code and read as an SDL game controller; every button and direction checked by hand (C and Z arrive as the right and left triggers, Mode as Guide) |
 | Remote control | arrows, OK and Back arrive as keyboard keys; Home asks the program to quit |
 
-GZDoom 4.14.2 is built on this library and runs on the same TV (see vidaa-retro).
+GZDoom 4.14.2 is built on this library and was played on the same TV from a Home-screen tile, with the
+pad sent as keyboard keys: picture, sound and controls were confirmed on screen (see
+[vidaa-retro's GZDoom notes](https://github.com/rtype-cpu/vidaa-retro/blob/main/gzdoom/README.md)).
 
 ## How it works
 

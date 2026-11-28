@@ -8,7 +8,8 @@ on a PC and run full screen on the TV.
 It began as the layer under GZDoom in [vidaa-retro](https://github.com/rtype-cpu/vidaa-retro), a
 collection of emulators and games built for the same TV, and is kept here on its own so that other
 SDL2 programs can use it. vidaa-retro's GZDoom is built on this repository and is the larger example
-of a program using it.
+of a program using it. Its benchmark, `tvcheck/tvbench.c`, is a small one: about 700 lines using only
+SDL's 2D renderer.
 
 > **Tested on one television only.** A Hisense 100U7 series (sold in Australia as 100U7SAU), VIDAA
 > firmware V02.09.50U.Q0311, MediaTek chip, Mali-G57. The TV must already be rooted, which this project

@@ -64,7 +64,8 @@ Environment variables:
 | Variable | Effect |
 |---|---|
 | `SDL_VIDAA_MODE=1080` | Leave the graphics layer at 1920x1080 (the TV scales it up). Default is 3840x2160. Filling a 4K layer every frame is slow for 3D programs: GZDoom reached about 52 frames a second at best in 4K and 82 to 118 at 1080. |
-| `SDL_VIDAA_PAD_KEYS=1` | Read the game controller in the video driver and send it as keyboard keys, for programs that only know a keyboard. Mode + Start then asks the program to quit. Only the M30's buttons are mapped (A Return, B Space, C left Shift, X Q, Y E, Z Tab, shoulders comma and full stop, Start Escape, direction pad arrows). |
+| `SDL_VIDAA_PAD_KEYS=1` | Read the game controller in the video driver and send it as keyboard keys, for programs that only know a keyboard. Mode + Start then asks the program to quit. SDL's joystick code then reports no controllers, so that it does not take the pad away from the driver. Only the M30's buttons are mapped (A Return, B Space, C left Shift, X Q, Y E, Z Tab, shoulders comma and full stop, Start Escape, direction pad arrows). |
+| `SDL_VIDAA_KEEP_ALPHA=1` | Leave the picture's alpha as the program drew it. By default the driver sets alpha to 1 over the whole picture just before presenting, because the TV blends its graphics layer over the video plane and anything drawn with alpha 0 would show black (GZDoom's sky did). |
 | `SDL_VIDAA_STATS=1` | Print the frame rate and the longest wait between frames every 300 frames. |
 
 SDL hint: `SDL_VIDAA_GRAB_CONTROLLERS=0` stops controllers being taken exclusively.

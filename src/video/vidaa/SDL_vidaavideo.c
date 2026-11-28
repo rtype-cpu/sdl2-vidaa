@@ -265,6 +265,56 @@ static int VIDAA_GL_SetSwapInterval(_THIS, int interval)
 
 static int VIDAA_GL_GetSwapInterval(_THIS) { return egl.interval; }
 
+/* The TV mixes its graphics layer over the video plane using the layer's alpha. Programs written for a
+ * desktop leave whatever alpha their drawing produced in the picture (GZDoom's sky has alpha 0), and
+ * those parts would show black. So, just before presenting, alpha is set to 1 over the whole picture;
+ * the GL state touched is put back. SDL_VIDAA_KEEP_ALPHA=1 turns this off. */
+static void make_opaque(void)
+{
+    static int state;                             /* 0 not set up, 1 ready, -1 off */
+    static void (*GetIntegerv)(unsigned, int *), (*GetBooleanv)(unsigned, unsigned char *), (*GetFloatv)(unsigned, float *);
+    static unsigned char (*IsEnabled)(unsigned);
+    static void (*BindFramebuffer)(unsigned, unsigned), (*ColorMask)(unsigned char, unsigned char, unsigned char, unsigned char);
+    static void (*ClearColor)(float, float, float, float), (*Clear)(unsigned), (*Enable)(unsigned), (*Disable)(unsigned);
+    int fbo = 0;
+    unsigned char mask[4] = { 1, 1, 1, 1 }, scissor;
+    float colour[4] = { 0, 0, 0, 0 };
+
+    if (state == 0) {
+        const char *e = getenv("SDL_VIDAA_KEEP_ALPHA");
+        state = -1;
+        if (!(e && *e && *e != '0') && egl.lib) {
+            *(void **)&GetIntegerv = dlsym(egl.lib, "glGetIntegerv");
+            *(void **)&GetBooleanv = dlsym(egl.lib, "glGetBooleanv");
+            *(void **)&GetFloatv = dlsym(egl.lib, "glGetFloatv");
+            *(void **)&IsEnabled = dlsym(egl.lib, "glIsEnabled");
+            *(void **)&BindFramebuffer = dlsym(egl.lib, "glBindFramebuffer");
+            *(void **)&ColorMask = dlsym(egl.lib, "glColorMask");
+            *(void **)&ClearColor = dlsym(egl.lib, "glClearColor");
+            *(void **)&Clear = dlsym(egl.lib, "glClear");
+            *(void **)&Enable = dlsym(egl.lib, "glEnable");
+            *(void **)&Disable = dlsym(egl.lib, "glDisable");
+            if (GetIntegerv && GetBooleanv && GetFloatv && IsEnabled && BindFramebuffer && ColorMask && ClearColor && Clear && Enable && Disable)
+                state = 1;
+        }
+    }
+    if (state != 1)
+        return;
+    GetIntegerv(0x8CA6 /* GL_FRAMEBUFFER_BINDING */, &fbo);
+    GetBooleanv(0x0C23 /* GL_COLOR_WRITEMASK */, mask);
+    GetFloatv(0x0C22 /* GL_COLOR_CLEAR_VALUE */, colour);
+    scissor = IsEnabled(0x0C11 /* GL_SCISSOR_TEST */);
+    if (fbo) BindFramebuffer(0x8D40 /* GL_FRAMEBUFFER */, 0);
+    if (scissor) Disable(0x0C11);
+    ColorMask(0, 0, 0, 1);
+    ClearColor(0, 0, 0, 1);
+    Clear(0x4000 /* GL_COLOR_BUFFER_BIT */);
+    ClearColor(colour[0], colour[1], colour[2], colour[3]);
+    ColorMask(mask[0], mask[1], mask[2], mask[3]);
+    if (scissor) Enable(0x0C11);
+    if (fbo) BindFramebuffer(0x8D40, (unsigned)fbo);
+}
+
 static int VIDAA_GL_SwapWindow(_THIS, SDL_Window *window)
 {
     static Uint64 mark, in_swap, last, longest;
@@ -275,6 +325,7 @@ static int VIDAA_GL_SwapWindow(_THIS, SDL_Window *window)
     if (!egl.display || !egl.surface)
         return SDL_SetError("no surface");
     t0 = SDL_GetPerformanceCounter();
+    make_opaque();
     ok = egl.SwapBuffers(egl.display, egl.surface);
     if (egl.interval != 0) {
         /* Presenting returns at once on this TV, so vertical sync is done by the clock: no more than

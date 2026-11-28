@@ -99,10 +99,29 @@ index 1366fb2..ae662b2 100644
      "03000000c82d00000090000011010000,8BitDo FC30 Pro,a:b1,b:b0,back:b10,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,leftshoulder:b6,leftstick:b13,lefttrigger:a4,leftx:a0,lefty:a1,rightshoulder:b7,rightstick:b14,righttrigger:a5,rightx:a2,righty:a3,start:b11,x:b4,y:b3,hint:!SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,",
      "05000000c82d00001038000000010000,8BitDo FC30 Pro,a:b0,b:b1,back:b10,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,leftshoulder:b6,leftstick:b13,lefttrigger:a5,leftx:a0,lefty:a1,rightshoulder:b7,rightstick:b14,righttrigger:a4,rightx:a2,righty:a3,start:b11,x:b3,y:b4,hint:SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,",
 diff --git a/src/joystick/linux/SDL_sysjoystick.c b/src/joystick/linux/SDL_sysjoystick.c
-index 889d87c..0085f9b 100644
+index 889d87c..9d9a62c 100644
 --- a/src/joystick/linux/SDL_sysjoystick.c
 +++ b/src/joystick/linux/SDL_sysjoystick.c
-@@ -1543,6 +1543,14 @@ static int PrepareJoystickHwdata(SDL_Joystick *joystick, SDL_joylist_item *item,
+@@ -448,6 +448,18 @@ static void MaybeAddDevice(const char *path)
+         return;
+     }
+ 
++#ifdef SDL_VIDEO_DRIVER_VIDAA
++    {
++        /* With SDL_VIDAA_PAD_KEYS=1 the video driver reads the game pads and sends keyboard keys.
++         * They must not also turn up here: this code would take them exclusively and the keys
++         * would never arrive. */
++        const char *e = SDL_getenv("SDL_VIDAA_PAD_KEYS");
++        if (e && *e && *e != '0') {
++            return;
++        }
++    }
++#endif
++
+     if (stat(path, &sb) == -1) {
+         return;
+     }
+@@ -1543,6 +1555,14 @@ static int PrepareJoystickHwdata(SDL_Joystick *joystick, SDL_joylist_item *item,
          if (fd < 0) {
              return SDL_SetError("Unable to open %s", item->path);
          }

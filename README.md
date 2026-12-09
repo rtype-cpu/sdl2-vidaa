@@ -64,6 +64,10 @@ pad sent as keyboard keys: picture, sound and controls were confirmed on screen 
 - **Remote control.** The TV's remote, over Bluetooth or through the TV's infrared receiver, is taken
   for the program while it runs and sent to it as keyboard keys, so the TV's own interface does not
   also act on every press behind it. It is given back when the program exits or crashes.
+  Under [alvidaa](https://github.com/carteakey/alvidaa)'s Lane 4 launcher (which gives its apps
+  `ALVIDAA_APP_ID`) the remote is not taken: the launcher already holds back every key while an app
+  runs, and it watches for Home through the TV's own key route, so pressing Home twice still closes
+  the app. Volume and mute then reach the TV directly. `SDL_VIDAA_GRAB_REMOTE` overrides either way.
 - **A way out that does not depend on the program.** Because the remote is taken, a program that hangs
   would leave the viewer with a remote that does nothing. A watcher thread inside the driver reads the
   remote: **pressing Back five times within 3 seconds** asks the program to quit, and if it is still
@@ -80,6 +84,7 @@ Environment variables:
 | `SDL_VIDAA_MODE=1080` | Leave the graphics layer at 1920x1080 (the TV scales it up). Default is 3840x2160. Filling a 4K layer every frame is slow for 3D programs: GZDoom reached about 52 frames a second at best in 4K and 82 to 118 at 1080. |
 | `SDL_VIDAA_PAD_KEYS=1` | Read the game controller in the video driver and send it as keyboard keys, for programs that only know a keyboard. Select + Start (the M30's Mode button) then asks the program to quit. SDL's joystick code then reports no controllers, so that it does not take the pad away from the driver. Only the M30's buttons are mapped (A Return, B Space, C left Shift, X Q, Y E, Z Tab, shoulders comma and full stop, Start Escape, direction pad arrows). Another controller can be taught: if `/APPS/vidaa-retro/pad.txt` exists (vidaa-retro's `padsetup` program writes it), the controller it names is first turned into the M30's codes. |
 | `SDL_VIDAA_KEEP_ALPHA=1` | Leave the picture's alpha as the program drew it. By default the driver sets alpha to 1 over the whole picture just before presenting, because the TV blends its graphics layer over the video plane and anything drawn with alpha 0 would show black (GZDoom's sky did). |
+| `SDL_VIDAA_GRAB_REMOTE=0` or `1` | `0` leaves the remote shared with the TV, `1` takes it for the program alone. Default: taken, except under alvidaa's Lane 4 launcher (`ALVIDAA_APP_ID` set). |
 | `SDL_VIDAA_STATS=1` | Every 300 frames, print the frame rate, how long presenting takes, the longest wait between two frames and how many waits were over 50 ms. Also prints the code of every key the remote sends. |
 | `SDL_VIDAA_NO_GPU=1` | A test switch: refuse to load the GPU driver, to see how a program behaves on a TV whose GPU cannot be used. |
 | `SDL_VIDAA_SOFT_HIDDEN=1` | A test switch: when drawing without the GPU, do everything except make the window visible. A safe first run on an unknown TV. |

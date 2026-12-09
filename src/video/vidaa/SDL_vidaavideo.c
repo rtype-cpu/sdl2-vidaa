@@ -47,6 +47,7 @@
 #include "../../events/SDL_keyboard_c.h"
 
 static int pad_keys, stats_on;                /* SDL_VIDAA_PAD_KEYS, SDL_VIDAA_STATS */
+static int grab_remote = 1;                   /* SDL_VIDAA_GRAB_REMOTE, off under alvidaa Lane 4 */
 
 #define SAY(...) do { fprintf(stderr, "sdl-vidaa: " __VA_ARGS__); fputc('\n', stderr); } while (0)
 
@@ -541,7 +542,8 @@ static void inputs_open(void)
         ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(axes)), axes);
         /* The TV's remote: over Bluetooth it is a device with "Hisense" in its name, over infrared it
          * arrives through the TV's own receiver. Both are taken for this program while it runs, so
-         * that the TV's own interface does not also act on every press behind it. */
+         * that the TV's own interface does not also act on every press behind it, unless grab_remote
+         * says otherwise (under alvidaa's Lane 4 launcher). */
         remote = strstr(name, "Hisense") != NULL || strstr(name, "IR Receiver") != NULL;
         pad = !remote && (has_bit(keys, BTN_SOUTH) || has_bit(keys, BTN_TRIGGER)) && (has_bit(axes, ABS_X) || has_bit(axes, ABS_HAT0X)) &&
               !strstr(name, "MTK") && !strstr(name, "VOC") && !strstr(name, "uinput");
@@ -569,8 +571,9 @@ static void inputs_open(void)
             if (ioctl(fd, EVIOCGABS(ABS_X), &a) == 0) { in[inputs].mid_x = (a.minimum + a.maximum) / 2; in[inputs].half_x = (a.maximum - a.minimum) / 4; }
             if (ioctl(fd, EVIOCGABS(ABS_Y), &a) == 0) { in[inputs].mid_y = (a.minimum + a.maximum) / 2; in[inputs].half_y = (a.maximum - a.minimum) / 4; }
         }
-        in[inputs].grabbed = ioctl(fd, EVIOCGRAB, 1) == 0;
-        SAY("input %d \"%s\": %s%s", n, name, pad ? "gamepad" : "remote", in[inputs].grabbed ? ", taken over" : "");
+        in[inputs].grabbed = (pad || grab_remote) && ioctl(fd, EVIOCGRAB, 1) == 0;
+        SAY("input %d \"%s\": %s%s", n, name, pad ? "gamepad" : "remote",
+            in[inputs].grabbed ? ", taken over" : pad || grab_remote ? "" : ", shared with the TV");
         inputs++;
     }
 }
@@ -636,6 +639,7 @@ static void *watcher(void *unused)
                     char path[40];
                     int wfd;
                     if (SDL_getenv("SDL_VIDAA_KEEP_VOLUME_KEYS")) goto keep;
+                    if (!grab_remote) continue;          /* the remote is shared: the TV has had the key already */
                     if (e.value != 2 && wrote_at && SDL_GetTicks() - wrote_at < 80) continue;   /* our own writing coming back */
                     if (e.value == 0) continue;                                                 /* a release: nothing to play */
                     if (e.value == 2 && e.code == KEY_MUTE) continue;                           /* mute does not repeat */
@@ -978,6 +982,14 @@ static int VIDAA_VideoInit(_THIS)
         pad_keys = e && *e && *e != '0';
         e = getenv("SDL_VIDAA_STATS");
         stats_on = e && *e && *e != '0';
+        /* Whether the remote is taken for the program alone. On the stock TV it must be, or the TV's
+         * own interface acts on every press behind the program. Under alvidaa's Lane 4 launcher, which
+         * gives its apps ALVIDAA_APP_ID, it must not be: the launcher already holds back every key
+         * while an app runs, and it sees Home only through the TV's own key route, so taking the
+         * remote would also take away its double-Home way out. SDL_VIDAA_GRAB_REMOTE=0 or 1 decides
+         * it either way. */
+        e = getenv("SDL_VIDAA_GRAB_REMOTE");
+        grab_remote = e && *e ? *e != '0' : getenv("ALVIDAA_APP_ID") == NULL;
     }
     {
         const char *e = getenv("SDL_VIDAA_SOFT_HIDDEN");          /* a test switch: draw without the GPU, but never show the window */

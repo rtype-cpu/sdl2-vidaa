@@ -91,6 +91,26 @@ Environment variables:
 
 SDL hint: `SDL_VIDAA_GRAB_CONTROLLERS=0` stops controllers being taken exclusively.
 
+### Settings file
+
+A viewer can change these settings without changing how the program is started, for example to
+use `mode=1080` when a program is too slow in 4K. The driver reads `sdl-vidaa.ini` beside the
+program, then in `$HOME`, then from the path in `SDL_VIDAA_CONFIG`; a later file wins over an
+earlier one, and the files win over the environment, so they also change a package's own defaults
+(such as the `env` of an alvidaa `app.json`). Under alvidaa's Lane 4 launcher, `$HOME` is the app's
+folder.
+
+```ini
+# one setting a line, with or without the SDL_VIDAA_ prefix
+mode = 1080
+stats = 1
+# an empty value removes a setting the program was started with
+pad_keys =
+```
+
+Only the driver's own `SDL_VIDAA_` settings can be set this way. Each one read is written to the
+program's log.
+
 ## Building
 
 On a PC (Windows was used; the script also writes Unix wrappers, which are untested):

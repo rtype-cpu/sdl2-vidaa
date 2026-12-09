@@ -31,6 +31,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -964,10 +965,74 @@ static void VIDAA_GetSizeInPixels(_THIS, SDL_Window *window, int *w, int *h) { i
 static void VIDAA_SetWindowSize(_THIS, SDL_Window *window) { window->w = scr.w; window->h = scr.h; }
 static void VIDAA_SetWindowFullscreen(_THIS, SDL_Window *window, SDL_VideoDisplay *display, SDL_bool fullscreen) {}
 
+/* A settings file, so that a viewer can change the driver's settings (above all SDL_VIDAA_MODE=1080
+ * when a program is too slow in 4K) without changing how the program is started. sdl-vidaa.ini is
+ * read beside the program, then in $HOME, then from the path in SDL_VIDAA_CONFIG; a later file wins.
+ * Each line is NAME=value, where NAME is a driver setting with or without its SDL_VIDAA_ prefix
+ * (mode=1080 and SDL_VIDAA_MODE=1080 are the same); an empty value removes the setting. Lines
+ * starting with # are notes. A file's settings take the place of the same ones in the environment,
+ * so that a package's own defaults (alvidaa's app.json "env") can be changed by the viewer. Only the
+ * driver's own settings are read: nothing else in the environment can be changed this way. */
+static void settings_file(const char *path)
+{
+    char line[256];
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    while (fgets(line, sizeof(line), f)) {
+        char name[64], *eq, *v, *end;
+        size_t i, n;
+        for (v = line; *v == ' ' || *v == '\t'; v++)
+            ;
+        if (*v == '#' || !(eq = strchr(v, '='))) continue;
+        for (end = eq; end > v && (end[-1] == ' ' || end[-1] == '\t'); end--)
+            ;
+        n = (size_t)(end - v);
+        if (!strncmp(v, "SDL_VIDAA_", 10) || !strncmp(v, "sdl_vidaa_", 10)) { v += 10; n -= 10; }
+        if (n == 0 || n + 11 > sizeof(name)) continue;
+        strcpy(name, "SDL_VIDAA_");
+        for (i = 0; i < n; i++) {
+            char c = v[i];
+            if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+            if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) break;
+            name[10 + i] = c;
+        }
+        if (i < n) continue;
+        name[10 + n] = 0;
+        for (v = eq + 1; *v == ' ' || *v == '\t'; v++)
+            ;
+        for (end = v + strlen(v); end > v && (end[-1] == '\n' || end[-1] == '\r' || end[-1] == ' ' || end[-1] == '\t'); end--)
+            ;
+        *end = 0;
+        if (*v) setenv(name, v, 1); else unsetenv(name);
+        SAY("settings: %s %s%s (from %s)", name, *v ? "= " : "removed", v, path);
+    }
+    fclose(f);
+}
+
+static void settings_load(void)
+{
+    char path[600], here[512];
+    const char *home = getenv("HOME"), *own = getenv("SDL_VIDAA_CONFIG");
+    ssize_t n = readlink("/proc/self/exe", here, sizeof(here) - 1);
+    here[0 < n ? n : 0] = 0;
+    if (n > 0 && strrchr(here, '/')) {
+        *strrchr(here, '/') = 0;
+        SDL_snprintf(path, sizeof(path), "%s/sdl-vidaa.ini", here);
+        settings_file(path);
+    }
+    if (home && *home && strcmp(home, here)) {
+        SDL_snprintf(path, sizeof(path), "%s/sdl-vidaa.ini", home);
+        settings_file(path);
+    }
+    if (own && *own) settings_file(own);
+}
+
 static int VIDAA_VideoInit(_THIS)
 {
     SDL_DisplayMode mode;
-    const char *m = getenv("SDL_VIDAA_MODE");
+    const char *m;
+    settings_load();
+    m = getenv("SDL_VIDAA_MODE");
     int hd = m && !strncmp(m, "1080", 4);
     SDL_zero(mode);
     mode.format = SDL_PIXELFORMAT_ARGB8888;
